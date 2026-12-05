@@ -1,0 +1,61 @@
+# Parkeerhulp voor Home Assistant OS
+
+Deze lokale app voor een amd64-mini-pc luistert naar de Home Assistant Companion App op één Android-telefoon. De browser draait in de lokale app. Begin in proefmodus. Het portaalgedeelte is getest met een nagebouwde browserpagina. De echte schermen achter de login en de werking op jouw telefoon vereisen een praktijktest.
+
+## Installatie
+
+1. Voeg deze repository toe aan de Home Assistant-appwinkel via de installatielink op de projectpagina. Gebruik op je Samsung je bestaande Tailscale-verbinding.
+2. Open **Parkeerhulp** in de appwinkel en klik op **Installeren**. De eerste build downloadt Chromium en Python-pakketten.
+3. Open in de Android Companion App **Instellingen → Companion-app → Sensoren beheren**. Activeer **Bluetooth-verbinding**, achtergrondlocatie en de locatie-tracker. Geef de gevraagde Bluetooth- en locatietoestemmingen en gebruik nauwkeurige locatie. Home Assistant moet ook via mobiel internet bereikbaar zijn voor je telefoon. Voor de proefrit heb je regelmatige locatie-updates nodig. Gebruik zo nodig de modus voor hoge nauwkeurigheid tijdens het rijden.
+4. Zoek via **Ontwikkelaarstools → Toestanden** de Bluetooth-sensor en de device tracker van jouw Samsung. Controleer tijdens een Bluetooth-verbinding of het attribuut **connected_paired_devices** adresgegevens heeft. Controleer bij de tracker **latitude**, **longitude** en **gps_accuracy**. Zoek onder **Ontwikkelaarstools → Acties** de meldingsactie voor je telefoon.
+5. Vul in de configuratie **bluetooth_sensor**, **tracker** en **notify_service** in. Voor de meldingsactie vul je het gedeelte na **notify.** in. Laat **live** uit. Onder **uitzonderingen** staan de trackerstatussen voor privéplekken, standaard **home**. Voeg bijvoorbeeld de status van je eigen werkterrein toe. Sla op en start de app.
+
+## Eerst proberen
+
+Laat gebruikersnaam en wachtwoord leeg voor een gesimuleerde rit. Verbind de Samsung met het handsfree-/audioapparaat van de auto. Rijd enkele straten, parkeer en laat de verbinding verbreken. Na minstens 250 meter aantoonbare verplaatsing verschijnt voor een nieuw apparaat de vraag om een Nederlands kenteken. Kies een bestaand kenteken, typ een kenteken of negeer dit apparaat permanent. De app herkent een apparaat aan zijn Bluetooth-adres. Een autoradio die zijn adres wisselt kan opnieuw de vraag oproepen. Ook een headset kan de eerste keer worden aangeboden. De Companion-sensor vermeldt het soort apparaat niet altijd.
+
+Een antwoord op een oude melding mag de auto nog koppelen. Een parkeeropdracht vervalt na tien minuten of zodra je opnieuw verbindt. Op een uitgezonderde locatie vraagt de app zo nodig naar het kenteken en slaat het parkeren over. Een proefstart en proefstop maken geen boeking. Voor een stop moeten dezelfde auto en telefoon weer verbonden zijn en moet de telefoon minstens 120 meter plus de meetonnauwkeurigheid zijn verplaatst.
+
+## De site testen zonder te boeken
+
+Gebruik een Stadsparkeren-account met e-mailadres, wachtwoord en kenteken dat al in het portaal staat. Een lokaal nieuw kenteken wordt nog niet automatisch in je provideraccount geregistreerd. Vul je inloggegevens in de app-configuratie in en herstart. Laat **live** uit.
+
+Open in Home Assistant **Ontwikkelaarstools → Gebeurtenissen**. Stuur de gebeurtenis **parkeerhulp_portaalproef** met deze gegevens, aangepast naar je eigen kenteken en een bekende betaalzone:
+
+```yaml
+kenteken: 12AB34
+zone: '12345'
+```
+
+De browser probeert in te loggen en het kenteken en de zone te selecteren. Hij sluit voordat hij de definitieve startknop indrukt. Bekijk de melding op je telefoon. Als de echte website aanvullende verificatie vraagt, andere bediening toont of een sessie heeft lopen, kan deze controle mislukken. Bij een mislukte proef eerst de bediening met je account controleren. De app omzeilt geen extra inlogverificatie.
+
+Zet **live** pas aan wanneer je daadwerkelijk een betaalde straatparkeersessie wilt uitvoeren. Herstart na het wijzigen van de configuratie. Controleer bij de eerste echte parkeeractie op de website of de juiste sessie is gestart en bij vertrek is afgesloten. Een eenmaal live gestarte sessie blijft ook na overschakelen naar proefmodus als live sessie geregistreerd.
+
+## Hoe de zone wordt gekozen
+
+De app bewaart de laatste nauwkeurige positiemeting tijdens de verbinding en accepteert die tot 90 seconden oud. Bluetooth-verlies bepaalt het einde van de rit. Er is een wachttijd van twintig seconden met een nieuwe verbindingscontrole voordat een sessie wordt aangevraagd. De trigger blijft een benadering van parkeren. Een locatie op privéterrein binnen een betaalzone kan dezelfde coördinaten opleveren als de straat ernaast. Leg zulke vaste plekken vast onder uitzonderingen.
+
+De zonezoeker gebruikt vijf openbare RDW-tabellen. Nabije verkooppunten, hun gebiedskoppelingen, WGS84-gebiedsgrenzen, betaalregelingen en weekdag/tijdvakken leveren samen een kandidaat. De locatie én nauwkeurigheid moeten binnen de contour passen. Verkooppunten binnen 450 meter begrenzen de zoekactie. Verschillende automaten mogen hetzelfde gebied bedienen. Dan kiest de app het dichtstbijzijnde eenduidig gekoppelde verkooppunt. De website moet de code accepteren. Bij meerdere mogelijke gebieden, afwijkende regels, onvoldoende gegevens of een netwerkfout vraagt de app je de code op het bord te controleren. Er is geen garantie op dekking in iedere straat. Buiten een herkenbaar actief tijdvak kun je de vraag overslaan. Vakantiedagen en lokaal afwijkende tarieven zijn niet zelfstandig volledig gemodelleerd. Een sessie die aanvankelijk buiten een betaald tijdvak valt wordt later niet vanzelf gestart als het tarief ingaat.
+
+Telkens als een boeking onzeker is, kijk je in het portaal. Als er geen telefoonmeldingen komen, controleer de verbinding, Companion-sensoren en het logboek. Het systeem kan een rit missen tijdens uitval van HA, internet of locatiemeting. Tijdens een herstart zonder bekende rit wordt geen oude aankomst achteraf geboekt.
+
+## Herstel bij een onzekere boeking
+
+De app bewaart een voorgenomen live actie vóór het bedienen van de website. Na een onduidelijke bevestiging volgt geen tweede betaalopdracht. Controleer Mijn Stadsparkeren, beëindig zo nodig de echte sessie en controleer of ze gesloten is. Stuur dan in **Ontwikkelaarstools → Gebeurtenissen** de gebeurtenis **parkeerhulp_hersteld** met:
+
+```yaml
+kenteken: 12AB34
+sessie_gesloten: true
+```
+
+Vul je eigen kenteken in, in hoofdletters zonder streepjes. Dit wist alleen de lokale sessiestatus. De koppelingen tussen auto en kenteken blijven bewaard in de privégegevens van de app. Je Home Assistant-back-up kan de inloggegevens en autokoppelingen bevatten.
+
+## Een kenteken wijzigen of een genegeerde auto herstellen
+
+Gebruik de HA-gebeurtenis **parkeerhulp_auto_wijzigen** als er geen lokale sessie of open keuze is. Geef **adres** op met het Bluetooth-adres uit de Companion-sensor en **kenteken** met het nieuwe kenteken. Om de koppeling te vergeten geef je in plaats van kenteken **vergeten: true** op. Bij de volgende herkende rit vraagt de app opnieuw naar het kenteken.
+
+## Bronnen
+
+- [Stadsparkeren, rondleiding door het webportaal](https://stadsparkeren.nl/rondleiding-door-mijn-stadsparkeren)
+- [RDW-gebiedsgeometrie](https://opendata.rdw.nl/d/nsk3-v9n7), [geoverkooppunten](https://opendata.rdw.nl/d/cgqw-pfbp), [verkooppunten](https://opendata.rdw.nl/d/fk68-nf2y), [gebiedsregelingen](https://opendata.rdw.nl/d/qtex-qwd8), [tijdvakken](https://opendata.rdw.nl/d/ixf8-gtwq)
+- [Home Assistant Companion, Android-sensoren](https://companion.home-assistant.io/docs/core/sensors/) en [meldingsacties](https://companion.home-assistant.io/docs/notifications/actionable-notifications/)

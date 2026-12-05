@@ -1,0 +1,311 @@
+import asyncio
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from pathlib import Path
+import aiohttp
+
+from engine import devices, location, moved, plate
+from portal import parking
+from zones import resolve
+
+BASE = 'http://supervisor/core/api'
+STORE = Path('/data/parkeren.json')
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
+log = logging.getLogger('parkeren')
+
+
+class App:
+    def __init__(self, http, options, path=STORE):
+        self.http, self.cfg, self.path = http, options, path
+        self.auth = {'Authorization': 'Bearer ' + os.environ.get('SUPERVISOR_TOKEN', '')}
+        self.db = json.loads(path.read_text()) if path.exists() else dict(cars={}, active=None, pending=None)
+        self.rides, self.bt, self.fix = {}, None, None
+
+    def save(self):
+        tmp = self.path.with_suffix('.tmp')
+        with tmp.open('w') as f:
+            json.dump(self.db, f)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(self.path)
+
+    async def api(self, route, payload=None):
+        async with self.http.request('GET' if payload is None else 'POST', BASE + route, headers=self.auth, json=payload) as r:
+            r.raise_for_status()
+            return await r.json()
+
+    async def notify(self, message, actions=None, tag='parkeerhulp'):
+        log.info('Telefoonmelding: %s', 'vraag' if actions else 'status')
+        data = dict(tag=tag, priority='high', ttl=0)
+        if actions:
+            data['actions'] = actions
+        await self.api('/services/notify/' + self.cfg['notify_service'], dict(title='Parkeerhulp', message=message, data=data))
+
+    async def ask(self, p, title, labels):
+        p['choices'] = labels
+        self.save()
+        actions = []
+        for i, (caption, meaning) in enumerate(labels):
+            item = dict(title=caption, action=f"PK_{p['id']}_{i}")
+            if meaning in ('type', 'zone'):
+                item['behavior'] = 'textInput'
+            actions.append(item)
+        await self.notify(title, actions, 'parkeerhulp-vraag')
+
+    async def vehicle(self, p):
+        known = sorted({v for v in self.db['cars'].values() if v})
+        labels = [('Kenteken invoeren', 'type'), ('Negeren', 'ignore')]
+        if known:
+            labels.insert(0, ('Bestaand kenteken', 'choose'))
+        await self.ask(p, f"Welk kenteken hoort bij {p['name']}?", labels)
+
+    async def choose(self, p, index=0):
+        known = sorted({v for v in self.db['cars'].values() if v})
+        options = [(v, 'plate:' + v) for v in known[index:index+2]]
+        if len(known) > 2:
+            options.append(('Volgende', 'next:' + str(index+2 if index+2 < len(known) else 0)))
+        await self.ask(p, 'Kies het kenteken', options)
+
+    async def eligible(self, p):
+        if time.time()-p['created'] > 600:
+            return False
+        state = await self.api('/states/' + self.cfg['bluetooth_sensor'])
+        current = devices(state)
+        if current is None or p['mac'] in current:
+            return False
+        # Een teruggekomen bestuurder kan zich alweer in een ander voertuig bevinden.
+        return not any(self.db['cars'].get(m) for m in current)
+
+    async def zone(self, p):
+        try:
+            code = await resolve(self.http, p['fix'])
+        except Exception as e:
+            log.info('Zonecheck: %s', type(e).__name__)
+            await self.ask(p, 'Zone of betaaltijd onzeker. Vul de betaalcode van het bord in als hier nu betaald parkeren geldt.',
+                           [('Zone invoeren', 'zone'), ('Overslaan', 'skip')])
+            return
+        await self.start(p, code)
+
+    async def start(self, p, code):
+        if self.db['active'] or not await self.eligible(p):
+            self.db['pending'] = None
+            self.save()
+            await self.notify('Geen nieuwe sessie gestart. Controleer je parkeerstatus.')
+            return
+        # Kortstondige radio-onderbrekingen mogen geen parkeertransactie veroorzaken.
+        delay = p['created'] + 20 - time.time()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        if not await self.eligible(p):
+            self.db['pending'] = None
+            self.save()
+            return
+        live = self.cfg['live']
+        session = dict(mac=p['mac'], plate=self.db['cars'][p['mac']], zone=code, fix=p['fix'],
+                       live=live, status='start_onzeker', started=time.time(), marker=None)
+        self.db.update(active=session, pending=None)
+        self.save()
+        try:
+            if live or self.cfg['gebruikersnaam']:
+                session['marker'] = await parking(self.cfg, 'start', session['plate'], code, live)
+            session['status'] = 'actief'
+            self.save()
+        except Exception as e:
+            log.warning('Start niet bevestigd (%s)', type(e).__name__)
+            if not live:
+                self.db['active'] = None
+                self.save()
+            await self.notify('Start niet bevestigd. Controleer Mijn Stadsparkeren. Zie Herstel in de handleiding.')
+            return
+        await self.notify(('Parkeren gestart' if live else 'Proefstart') + f" · {session['plate']} · zone {code}")
+
+    async def stop(self, s):
+        s['status'] = 'stop_onzeker'
+        self.save()
+        try:
+            if s['live']:
+                await parking(self.cfg, 'stop', s['plate'], s['zone'], True, s['marker'])
+        except Exception as e:
+            log.warning('Stop niet bevestigd (%s)', type(e).__name__)
+            await self.notify('Stop niet bevestigd. Controleer en beëindig zo nodig de sessie op de website.')
+            return
+        self.db['active'] = None
+        self.save()
+        await self.notify('Parkeren gestopt.' if s['live'] else 'Proefstop. De gesimuleerde sessie is afgerond.')
+
+    async def reply(self, event):
+        p = self.db['pending']
+        if not p:
+            return
+        match = re.fullmatch('PK_' + p['id'] + r'_(\d+)', event.get('action',''))
+        if not match or int(match[1]) >= len(p['choices']):
+            return
+        answer = p['choices'][int(match[1])][1]
+        # Elke vraag heeft een eigen eenmalig antwoord, ook de vervolgkeuze.
+        p['id'] = secrets.token_hex(8)
+        text = str(event.get('reply_text','')).strip()
+        if answer == 'choose' or answer.startswith('next:'):
+            await self.choose(p, int(answer.split(':')[1]) if ':' in answer else 0)
+            return
+        if answer in ('ignore', 'skip'):
+            if answer == 'ignore':
+                self.db['cars'][p['mac']] = None
+            self.db['pending'] = None
+            self.save()
+            return
+        if answer == 'zone':
+            if not re.fullmatch(r'\d{1,10}', text):
+                await self.ask(p, 'Voer de numerieke zonecode in.', [('Zone invoeren', 'zone'), ('Overslaan','skip')])
+            else:
+                await self.start(p, text)
+            return
+        value = plate(answer[6:] if answer.startswith('plate:') else text)
+        if not value:
+            await self.vehicle(p)
+            return
+        self.db['cars'][p['mac']] = value
+        self.save()
+        if p.get('excluded') or not await self.eligible(p):
+            self.db['pending'] = None
+            self.save()
+            await self.notify('Kenteken onthouden. Geen parkeeractie op deze plek of dit tijdstip.')
+            return
+        await self.zone(p)
+
+    async def gps(self, state):
+        fix = location(state)
+        if not fix or abs(time.time()-fix['ts']) > 90:
+            return
+        self.fix = fix
+        for ride in self.rides.values():
+            if ride['first'] is None:
+                ride['first'] = fix
+            if moved(ride['first'], fix, 250):
+                ride['driven'] = True
+            ride['last'] = fix
+        s = self.db['active']
+        if s and s['status'] == 'actief' and self.bt and s['mac'] in self.bt and moved(s['fix'], fix, 120):
+            await self.stop(s)
+
+    async def bluetooth(self, state):
+        current = devices(state)
+        before = self.bt or {}
+        self.bt = current
+        if current is None:
+            self.rides.clear()
+            return
+        for mac in current.keys()-before.keys():
+            if mac in self.db['cars'] and self.db['cars'][mac] is None:
+                continue
+            fresh = self.fix if self.fix and abs(time.time()-self.fix['ts']) <= 90 else None
+            self.rides[mac] = dict(first=fresh, last=fresh, driven=False)
+            if self.db['pending'] and self.db['pending']['mac'] == mac:
+                self.db['pending'] = None
+                self.save()
+        arrivals = []
+        for mac in before.keys()-current.keys():
+            ride = self.rides.pop(mac, None)
+            if ride and ride['driven']:
+                arrivals.append((mac,ride['last']))
+        known = [r for r in arrivals if self.db['cars'].get(r[0])]
+        arrivals = known or arrivals
+        if not arrivals or self.db['active'] or any(self.db['cars'].get(m) for m in current):
+            return
+        if len(arrivals) != 1:
+            await self.notify('Meerdere Bluetooth-apparaten tegelijk losgekoppeld. Controleer parkeren zelf.')
+            return
+        mac, fix = arrivals[0]
+        if not fix or abs(time.time()-fix['ts']) > 90:
+            await self.notify('Geen recente parkeerlocatie. Controleer parkeren zelf.')
+            return
+        excluded = fix['place'].lower() in [z.lower() for z in self.cfg['uitzonderingen']]
+        if excluded and mac in self.db['cars']:
+            return
+        p = dict(excluded=excluded, id=secrets.token_hex(8), created=time.time(), mac=mac, name=before[mac], fix=fix, choices=[])
+        self.db['pending'] = p
+        self.save()
+        if mac in self.db['cars']:
+            await self.zone(p)
+        else:
+            await self.vehicle(p)
+
+    async def connect(self):
+        self.bt, self.fix, self.rides = None, None, {}
+        async with self.http.ws_connect('ws://supervisor/core/websocket', heartbeat=30) as ws:
+            await ws.receive_json()
+            await ws.send_json(dict(type='auth', access_token=os.environ['SUPERVISOR_TOKEN']))
+            if (await ws.receive_json())['type'] != 'auth_ok':
+                raise RuntimeError('Geen HA-toegang')
+            for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen'),1):
+                await ws.send_json(dict(id=i,type='subscribe_events',event_type=name))
+            # Oude ritten worden niet achteraf als nieuwe parkeeracties geboekt.
+            await self.gps(await self.api('/states/'+self.cfg['tracker']))
+            await self.bluetooth(await self.api('/states/'+self.cfg['bluetooth_sensor']))
+            async for msg in ws:
+                if msg.type != aiohttp.WSMsgType.TEXT:
+                    break
+                packet = msg.json()
+                if packet.get('type') == 'result' and not packet['success']:
+                    raise RuntimeError('Abonnement op HA-gebeurtenis mislukt')
+                event = packet.get('event',{})
+                data = event.get('data',{})
+                kind = event.get('event_type')
+                if kind == 'state_changed':
+                    state = data.get('new_state')
+                    if data['entity_id'] == self.cfg['tracker']:
+                        await self.gps(state)
+                    if data['entity_id'] == self.cfg['bluetooth_sensor']:
+                        await self.bluetooth(state)
+                elif kind == 'mobile_app_notification_action':
+                    await self.reply(data)
+                elif kind == 'parkeerhulp_auto_wijzigen' and event['context'].get('user_id'):
+                    mac = str(data.get('adres', '')).upper()
+                    value = plate(str(data.get('kenteken','')))
+                    if mac in self.db['cars'] and not self.db['active'] and not self.db['pending']:
+                        if data.get('vergeten') is True:
+                            del self.db['cars'][mac]
+                        elif value:
+                            self.db['cars'][mac] = value
+                        else:
+                            continue
+                        self.save()
+                        await self.notify('Autokoppeling bijgewerkt.')
+                elif kind == 'parkeerhulp_portaalproef' and event['context'].get('user_id'):
+                    value, code = plate(str(data.get('kenteken',''))), str(data.get('zone',''))
+                    if value and re.fullmatch(r'\d{1,10}',code):
+                        try:
+                            await parking(self.cfg,'start',value,code,False)
+                            await self.notify('Portaalproef gelukt. Kenteken en zone geselecteerd. Er is niets gestart.')
+                        except Exception as e:
+                            await self.notify('Portaalproef mislukt (' + type(e).__name__ + '). Er is niets gestart.')
+                elif kind == 'parkeerhulp_hersteld':
+                    s = self.db['active']
+                    if s and event['context'].get('user_id') and data.get('kenteken') == s['plate'] and data.get('sessie_gesloten') is True:
+                        self.db['active'] = None
+                        self.save()
+                        await self.notify('Lokale sessie gewist na je controle.')
+
+
+async def main():
+    options = json.loads(Path('/data/options.json').read_text())
+    if options['live'] and not all((options['gebruikersnaam'],options['wachtwoord'])):
+        raise SystemExit('Vul de app-instellingen in en start opnieuw.')
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as http:
+        app = App(http, options)
+        while True:
+            try:
+                s = app.db['active']
+                if s and s['status'] != 'actief':
+                    await app.notify('Er is een onbevestigde sessie. Controleer het portaal en volg Herstel.')
+                await app.connect()
+            except Exception as e:
+                log.error('HA-verbinding of verwerking onderbroken: %s', type(e).__name__)
+            await asyncio.sleep(10)
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
