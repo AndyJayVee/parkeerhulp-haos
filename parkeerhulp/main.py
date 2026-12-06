@@ -13,6 +13,7 @@ from engine import devices, location, moved, plate
 from portal import parking
 from zones import resolve
 
+AA = 'android_auto'
 BASE = 'http://supervisor/core/api'
 STORE = Path('/data/parkeren.json')
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
@@ -24,6 +25,12 @@ class App:
         self.http, self.cfg, self.path = http, options, path
         self.auth = {'Authorization': 'Bearer ' + os.environ.get('SUPERVISOR_TOKEN', '')}
         self.db = json.loads(path.read_text()) if path.exists() else dict(cars={}, active=None, pending=None)
+        suggested = options['bluetooth_sensor'].removeprefix('sensor.').removesuffix('_bluetooth_connection')
+        self.aa_sensor = options.get('android_auto_sensor') or f'binary_sensor.{suggested}_android_auto'
+        self.aa_online = False
+        self.aa_known = set()
+        self.depart_choice = None
+        self.depart_plate = None
         self.garages = GarageMap()
         self.rides, self.bt, self.fix = {}, None, None
 
@@ -75,8 +82,16 @@ class App:
     async def eligible(self, p):
         if time.time()-p['created'] > 600:
             return False
+        if self.aa_online:
+            return False
+        if p.get('via_aa'):
+            aa = await self.api('/states/' + self.aa_sensor)
+            if aa.get('state') != 'off':
+                return False
         state = await self.api('/states/' + self.cfg['bluetooth_sensor'])
         current = devices(state)
+        if current is None and p['mac'] == AA:
+            return True
         if current is None or p['mac'] in current:
             return False
         # Een teruggekomen bestuurder kan zich alweer in een ander voertuig bevinden.
@@ -132,7 +147,7 @@ class App:
             self.save()
             return
         live = self.cfg['live']
-        session = dict(mac=p['mac'], plate=self.db['cars'][p['mac']], zone=code, fix=p['fix'],
+        session = dict(mac=p['mac'], plate=p.get('plate') or self.db['cars'][p['mac']], zone=code, fix=p['fix'],
                        live=live, status='start_onzeker', started=time.time(), marker=None)
         self.db.update(active=session, pending=None)
         self.save()
@@ -165,6 +180,15 @@ class App:
         await self.notify('Parkeren gestopt.' if s['live'] else 'Proefstop. De gesimuleerde sessie is afgerond.')
 
     async def reply(self, event):
+        choice = self.depart_choice
+        if choice and event.get('action') in (choice, choice + '_no'):
+            self.depart_choice = None
+            active = self.db['active']
+            if event['action'] == choice and active and self.aa_online:
+                self.depart_plate = active['plate']
+                if self.fix and abs(time.time()-self.fix['ts']) <= 90:
+                    await self.check_departure(self.fix)
+            return
         p = self.db['pending']
         if not p:
             return
@@ -187,7 +211,7 @@ class App:
                 await self.notify('Parkeervraag verlopen. Controleer je parkeerstatus.')
             return
         if answer in ('ignore', 'skip', 'garage'):
-            if answer == 'ignore':
+            if answer == 'ignore' and p['mac'] != AA:
                 self.db['cars'][p['mac']] = None
             self.db['pending'] = None
             self.save()
@@ -202,12 +226,15 @@ class App:
         if not value:
             await self.vehicle(p)
             return
-        self.db['cars'][p['mac']] = value
+        if p['mac'] == AA:
+            p['plate'] = value
+        else:
+            self.db['cars'][p['mac']] = value
         self.save()
         if p.get('excluded') or not await self.eligible(p):
             self.db['pending'] = None
             self.save()
-            await self.notify('Kenteken onthouden. Geen parkeeractie op deze plek of dit tijdstip.')
+            await self.notify('Geen parkeeractie op deze plek of dit tijdstip.')
             return
         await self.garage_check(p)
 
@@ -226,22 +253,65 @@ class App:
                 continue
             ride['trace'] = [v for v in history[-59:] if fix['ts']-v['ts'] <= 180] + [fix]
             ride['last'] = fix
+        await self.check_departure(fix)
+
+    async def check_departure(self, fix):
         s = self.db['active']
-        if s and s['status'] == 'actief' and self.bt and s['mac'] in self.bt and moved(s['fix'], fix, 120):
+        if not s or s['status'] != 'actief' or not moved(s['fix'], fix, 120):
+            return
+        same_bt = any(self.db['cars'].get(m) == s['plate'] or m == s['mac'] for m in self.bt or {})
+        if same_bt or (self.aa_online and self.depart_plate == s['plate']):
             await self.stop(s)
+
+    def new_ride(self):
+        fresh = self.fix if self.fix and abs(time.time()-self.fix['ts']) <= 90 else None
+        return dict(first=fresh, last=fresh, driven=False, trace=[fresh] if fresh else [])
+
+    async def android_auto(self, state):
+        value = (state or {}).get('state')
+        if value == 'on' and not self.aa_online:
+            self.aa_online = True
+            self.rides[AA] = self.new_ride()
+            self.aa_known = {m for m in self.bt or {} if self.db['cars'].get(m)}
+            if self.db['pending']:
+                self.db['pending'] = None
+                self.save()
+            active = self.db['active']
+            if active and active['status'] == 'actief' and not self.aa_known:
+                self.depart_choice = 'PK_depart_' + secrets.token_hex(8)
+                await self.notify(f"Rijd je weg met {active['plate']}? Na bevestiging stopt parkeren bij verplaatsing.",
+                                  [dict(title='Ja, deze auto', action=self.depart_choice),
+                                   dict(title='Andere auto', action=self.depart_choice+'_no')], 'parkeerhulp-vertrek')
+            return
+        if value == 'on' or not self.aa_online:
+            return
+        self.aa_online = False
+        self.depart_choice = self.depart_plate = None
+        ride = self.rides.pop(AA, None)
+        if value != 'off' or not ride or not ride['driven'] or self.db['active']:
+            return
+        # Bij Bluetooth én projectie hoort de aankomst bij één rit.
+        linked = self.aa_known
+        if len(linked) == 1 and next(iter(linked)) in (self.bt or {}):
+            self.rides[next(iter(linked))] = ride
+            return
+        self.rides.clear()
+        mac = next(iter(linked)) if len(linked) == 1 else AA
+        await self.arrived(mac, 'deze Android Auto-rit', ride['last'], ride['trace'], via_aa=True)
 
     async def bluetooth(self, state):
         current = devices(state)
         before = self.bt or {}
         self.bt = current
         if current is None:
-            self.rides.clear()
+            self.rides = {k:v for k,v in self.rides.items() if k == AA}
             return
+        if self.aa_online:
+            self.aa_known.update(m for m in current if self.db['cars'].get(m))
         for mac in current.keys()-before.keys():
             if mac in self.db['cars'] and self.db['cars'][mac] is None:
                 continue
-            fresh = self.fix if self.fix and abs(time.time()-self.fix['ts']) <= 90 else None
-            self.rides[mac] = dict(first=fresh, last=fresh, driven=False, trace=[fresh] if fresh else [])
+            self.rides[mac] = self.new_ride()
             if self.db['pending'] and self.db['pending']['mac'] == mac:
                 self.db['pending'] = None
                 self.save()
@@ -252,19 +322,22 @@ class App:
                 arrivals.append((mac,ride['last'],ride['trace']))
         known = [r for r in arrivals if self.db['cars'].get(r[0])]
         arrivals = known or arrivals
-        if not arrivals or self.db['active'] or any(self.db['cars'].get(m) for m in current):
+        if self.aa_online or not arrivals or self.db['active'] or any(self.db['cars'].get(m) for m in current):
             return
         if len(arrivals) != 1:
             await self.notify('Meerdere Bluetooth-apparaten tegelijk losgekoppeld. Controleer parkeren zelf.')
             return
         mac, fix, trace = arrivals[0]
+        await self.arrived(mac, before[mac], fix, trace)
+
+    async def arrived(self, mac, name, fix, trace, via_aa=False):
         if not fix or abs(time.time()-fix['ts']) > 90:
             await self.notify('Geen recente parkeerlocatie. Controleer parkeren zelf.')
             return
         excluded = fix['place'].lower() in [z.lower() for z in self.cfg['uitzonderingen']]
-        if excluded and mac in self.db['cars']:
+        if excluded and (mac == AA or mac in self.db['cars']):
             return
-        p = dict(excluded=excluded, id=secrets.token_hex(8), created=time.time(), mac=mac, name=before[mac], fix=fix, trace=trace, choices=[])
+        p = dict(excluded=excluded, id=secrets.token_hex(8), created=time.time(), mac=mac, name=name, via_aa=via_aa, fix=fix, trace=trace, choices=[])
         self.db['pending'] = p
         self.save()
         if mac in self.db['cars']:
@@ -274,6 +347,8 @@ class App:
 
     async def connect(self):
         self.bt, self.fix, self.rides = None, None, {}
+        self.aa_online = False
+        self.depart_choice = self.depart_plate = None
         async with self.http.ws_connect('ws://supervisor/core/websocket', heartbeat=30) as ws:
             await ws.receive_json()
             await ws.send_json(dict(type='auth', access_token=os.environ['SUPERVISOR_TOKEN']))
@@ -284,6 +359,12 @@ class App:
             # Oude ritten worden niet achteraf als nieuwe parkeeracties geboekt.
             await self.gps(await self.api('/states/'+self.cfg['tracker']))
             await self.bluetooth(await self.api('/states/'+self.cfg['bluetooth_sensor']))
+            try:
+                await self.android_auto(await self.api('/states/' + self.aa_sensor))
+            except aiohttp.ClientResponseError as error:
+                if error.status != 404:
+                    raise
+                log.info('Android Auto-sensor ontbreekt: %s. Bluetooth blijft actief.', self.aa_sensor)
             async for msg in ws:
                 if msg.type != aiohttp.WSMsgType.TEXT:
                     break
@@ -295,6 +376,8 @@ class App:
                 kind = event.get('event_type')
                 if kind == 'state_changed':
                     state = data.get('new_state')
+                    if data['entity_id'] == self.aa_sensor:
+                        await self.android_auto(state)
                     if data['entity_id'] == self.cfg['tracker']:
                         await self.gps(state)
                     if data['entity_id'] == self.cfg['bluetooth_sensor']:

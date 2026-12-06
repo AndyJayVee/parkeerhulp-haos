@@ -1,6 +1,6 @@
 name: Parkeerhulp
 description: Straatparkeren met Bluetooth, locatie en Mijn Stadsparkeren
-version: 0.2.0
+version: 0.3.0
 slug: parkeerhulp
 arch: [amd64]
 startup: application
@@ -9,6 +9,7 @@ homeassistant_api: true
 init: false
 options:
   bluetooth_sensor: sensor.telefoon_bluetooth_connection
+  android_auto_sensor: ''
   tracker: device_tracker.telefoon
   notify_service: mobile_app_telefoon
   gebruikersnaam: ''
@@ -17,6 +18,7 @@ options:
   uitzonderingen: [home]
 schema:
   bluetooth_sensor: str
+  android_auto_sensor: str?
   tracker: str
   notify_service: str
   gebruikersnaam: str

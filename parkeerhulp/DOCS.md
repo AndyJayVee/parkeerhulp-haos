@@ -69,3 +69,9 @@ Bij een duidelijke rit door een gemarkeerde ingang naar de binnenkant van een bo
 ### Drie scenario’s thuis testen
 
 Laat **live uit**. Ga naar **Instellingen → Hulpmiddelen → Gebeurtenissen** en verstuur **parkeerhulp_garageproef** met lege gebeurtenisgegevens. Je krijgt één melding met de uitkomst van drie gesimuleerde routes: inrijden, voorbijrijden en naast de inrit stoppen. Er worden geen ritten, openstaande keuzes of parkeersessies gewijzigd. Daarna kun je in proefmodus met je eigen auto testen.
+
+## Android Auto (v0.3.0)
+
+Zet op de Android-telefoon in de Companion-app onder Sensoren beheren de sensor Android Auto aan. Zoek onder Instellingen → Hulpmiddelen → Statussen naar android_auto. De schakelaar moet tijdens projectie aan staan en na verbreken uit. Vul de binary_sensor-entiteit in bij android_auto_sensor als de automatisch afgeleide naam afwijkt. Een leeg veld probeert binary_sensor.<telefoonnaam>_android_auto op basis van de ingestelde Bluetooth-sensor. Ontbreekt die entiteit, dan blijft Bluetooth zelfstandig werken.
+
+Dezelfde rit- en gps-drempels gelden bij USB en draadloze projectie. De eerste proef begint wanneer je opnieuw verbindt. Bij één bekende Bluetooth-auto gebruikt de app het gekoppelde kenteken. Zonder bekende auto vraagt de app na de rit om een kenteken voor deze rit. Een volgend Android Auto-contact zonder herkenbare auto kan van een ander voertuig komen. Bij een open sessie krijg je daarom bij verbinden een kentekenvraag voor vertrek. Na bevestiging én voldoende verplaatsing volgt de stop. Uitzonderingen en garagecheck blijven gelden. Met live uit zijn start en stop gesimuleerd.
