@@ -30,6 +30,7 @@ class Flow(unittest.IsolatedAsyncioTestCase):
         sleep = patch('main.asyncio.sleep', AsyncMock())
         sleep.start()
         self.addCleanup(sleep.stop)
+        self.a.garages.lookup = AsyncMock(return_value='straat')
         self.a.notify = AsyncMock()
         self.a.api = AsyncMock(return_value=bt())
         self.resolver = patch('main.resolve',AsyncMock(return_value='12345'))
@@ -105,6 +106,36 @@ class Flow(unittest.IsolatedAsyncioTestCase):
             await self.a.bluetooth(bt())
             self.assertEqual(submit.await_count,1)
         self.assertEqual(self.a.db['active']['status'],'start_onzeker')
+
+    async def test_garage_blocks_live_portal(self):
+        self.a.cfg['live'] = True
+        self.a.garages.lookup.return_value = 'garage'
+        await self.arrive()
+        with patch('main.parking', AsyncMock()) as portal:
+            await self.reply('type','12AB34')
+            portal.assert_not_awaited()
+        self.assertIsNone(self.a.db['active'])
+        self.assertIsNone(self.a.db['pending'])
+
+    async def test_ambiguous_live_only_starts_after_street_answer(self):
+        self.a.cfg['live'] = True
+        self.a.db['cars'][self.mac] = '12AB34'
+        self.a.garages.lookup.return_value = 'vraag'
+        with patch('main.parking',AsyncMock(return_value='10:23')) as portal:
+            await self.arrive()
+            portal.assert_not_awaited()
+            action = await self.reply('street')
+            await self.a.reply(action)
+            self.assertEqual(portal.await_count,1)
+        self.assertTrue(self.a.db['active']['live'])
+
+    async def test_map_unavailable_garage_choice(self):
+        self.a.garages.lookup.side_effect = TimeoutError
+        self.a.db['cars'][self.mac] = '12AB34'
+        await self.arrive()
+        await self.reply('garage')
+        self.assertIsNone(self.a.db['active'])
+        self.assertIsNone(self.a.db['pending'])
 
     def test_geography_and_mac(self):
         poly='POLYGON ((4.99 51.99, 5.01 51.99, 5.01 52.01, 4.99 52.01, 4.99 51.99))'

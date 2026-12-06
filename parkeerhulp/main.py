@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 import aiohttp
 
+from garage import GarageMap, classify, garage_examples
 from engine import devices, location, moved, plate
 from portal import parking
 from zones import resolve
@@ -23,6 +24,7 @@ class App:
         self.http, self.cfg, self.path = http, options, path
         self.auth = {'Authorization': 'Bearer ' + os.environ.get('SUPERVISOR_TOKEN', '')}
         self.db = json.loads(path.read_text()) if path.exists() else dict(cars={}, active=None, pending=None)
+        self.garages = GarageMap()
         self.rides, self.bt, self.fix = {}, None, None
 
     def save(self):
@@ -79,6 +81,31 @@ class App:
             return False
         # Een teruggekomen bestuurder kan zich alweer in een ander voertuig bevinden.
         return not any(self.db['cars'].get(m) for m in current)
+
+    async def garage_check(self, p):
+        trace = p.pop('trace', None) or [p['fix']]
+        try:
+            verdict = await self.garages.lookup(self.http, trace)
+            question = 'Sta je in de parkeergarage of op straat?'
+        except Exception as e:
+            log.info('Garagekaart niet beschikbaar: %s', type(e).__name__)
+            verdict = 'vraag'
+            question = 'Garagekaart niet beschikbaar. Sta je in een garage of op straat?'
+        if verdict == 'straat':
+            await self.zone(p)
+        elif verdict == 'garage':
+            self.db['pending'] = None
+            self.save()
+            await self.notify('Garage-inrit herkend. Straatparkeren overgeslagen.')
+        else:
+            await self.ask(p, question, [('Garage', 'garage'), ('Op straat', 'street')])
+
+    async def garage_demo(self):
+        if self.cfg['live']:
+            return
+        names = {'garage':'straatparkeren overslaan','straat':'straatparkeerzone opzoeken','vraag':'garage of straat vragen'}
+        lines = [f'{name}: {names[classify(trace, data)]}' for name,trace,data in garage_examples()]
+        await self.notify('Garageproef (gesimuleerd)\n' + '\n'.join(lines), tag='garageproef')
 
     async def zone(self, p):
         try:
@@ -151,7 +178,15 @@ class App:
         if answer == 'choose' or answer.startswith('next:'):
             await self.choose(p, int(answer.split(':')[1]) if ':' in answer else 0)
             return
-        if answer in ('ignore', 'skip'):
+        if answer == 'street':
+            if await self.eligible(p):
+                await self.zone(p)
+            else:
+                self.db['pending'] = None
+                self.save()
+                await self.notify('Parkeervraag verlopen. Controleer je parkeerstatus.')
+            return
+        if answer in ('ignore', 'skip', 'garage'):
             if answer == 'ignore':
                 self.db['cars'][p['mac']] = None
             self.db['pending'] = None
@@ -174,7 +209,7 @@ class App:
             self.save()
             await self.notify('Kenteken onthouden. Geen parkeeractie op deze plek of dit tijdstip.')
             return
-        await self.zone(p)
+        await self.garage_check(p)
 
     async def gps(self, state):
         fix = location(state)
@@ -186,6 +221,10 @@ class App:
                 ride['first'] = fix
             if moved(ride['first'], fix, 250):
                 ride['driven'] = True
+            history = ride['trace']
+            if history and fix['ts'] <= history[-1]['ts']:
+                continue
+            ride['trace'] = [v for v in history[-59:] if fix['ts']-v['ts'] <= 180] + [fix]
             ride['last'] = fix
         s = self.db['active']
         if s and s['status'] == 'actief' and self.bt and s['mac'] in self.bt and moved(s['fix'], fix, 120):
@@ -202,7 +241,7 @@ class App:
             if mac in self.db['cars'] and self.db['cars'][mac] is None:
                 continue
             fresh = self.fix if self.fix and abs(time.time()-self.fix['ts']) <= 90 else None
-            self.rides[mac] = dict(first=fresh, last=fresh, driven=False)
+            self.rides[mac] = dict(first=fresh, last=fresh, driven=False, trace=[fresh] if fresh else [])
             if self.db['pending'] and self.db['pending']['mac'] == mac:
                 self.db['pending'] = None
                 self.save()
@@ -210,7 +249,7 @@ class App:
         for mac in before.keys()-current.keys():
             ride = self.rides.pop(mac, None)
             if ride and ride['driven']:
-                arrivals.append((mac,ride['last']))
+                arrivals.append((mac,ride['last'],ride['trace']))
         known = [r for r in arrivals if self.db['cars'].get(r[0])]
         arrivals = known or arrivals
         if not arrivals or self.db['active'] or any(self.db['cars'].get(m) for m in current):
@@ -218,18 +257,18 @@ class App:
         if len(arrivals) != 1:
             await self.notify('Meerdere Bluetooth-apparaten tegelijk losgekoppeld. Controleer parkeren zelf.')
             return
-        mac, fix = arrivals[0]
+        mac, fix, trace = arrivals[0]
         if not fix or abs(time.time()-fix['ts']) > 90:
             await self.notify('Geen recente parkeerlocatie. Controleer parkeren zelf.')
             return
         excluded = fix['place'].lower() in [z.lower() for z in self.cfg['uitzonderingen']]
         if excluded and mac in self.db['cars']:
             return
-        p = dict(excluded=excluded, id=secrets.token_hex(8), created=time.time(), mac=mac, name=before[mac], fix=fix, choices=[])
+        p = dict(excluded=excluded, id=secrets.token_hex(8), created=time.time(), mac=mac, name=before[mac], fix=fix, trace=trace, choices=[])
         self.db['pending'] = p
         self.save()
         if mac in self.db['cars']:
-            await self.zone(p)
+            await self.garage_check(p)
         else:
             await self.vehicle(p)
 
@@ -240,7 +279,7 @@ class App:
             await ws.send_json(dict(type='auth', access_token=os.environ['SUPERVISOR_TOKEN']))
             if (await ws.receive_json())['type'] != 'auth_ok':
                 raise RuntimeError('Geen HA-toegang')
-            for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen'),1):
+            for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen','parkeerhulp_garageproef'),1):
                 await ws.send_json(dict(id=i,type='subscribe_events',event_type=name))
             # Oude ritten worden niet achteraf als nieuwe parkeeracties geboekt.
             await self.gps(await self.api('/states/'+self.cfg['tracker']))
@@ -274,6 +313,8 @@ class App:
                             continue
                         self.save()
                         await self.notify('Autokoppeling bijgewerkt.')
+                elif kind == 'parkeerhulp_garageproef' and event['context'].get('user_id'):
+                    await self.garage_demo()
                 elif kind == 'parkeerhulp_portaalproef' and event['context'].get('user_id'):
                     value, code = plate(str(data.get('kenteken',''))), str(data.get('zone',''))
                     if value and re.fullmatch(r'\d{1,10}',code):

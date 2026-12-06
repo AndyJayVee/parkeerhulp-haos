@@ -59,3 +59,13 @@ Gebruik de HA-gebeurtenis **parkeerhulp_auto_wijzigen** als er geen lokale sessi
 - [Stadsparkeren, rondleiding door het webportaal](https://stadsparkeren.nl/rondleiding-door-mijn-stadsparkeren)
 - [RDW-gebiedsgeometrie](https://opendata.rdw.nl/d/nsk3-v9n7), [geoverkooppunten](https://opendata.rdw.nl/d/cgqw-pfbp), [verkooppunten](https://opendata.rdw.nl/d/fk68-nf2y), [gebiedsregelingen](https://opendata.rdw.nl/d/qtex-qwd8), [tijdvakken](https://opendata.rdw.nl/d/ixf8-gtwq)
 - [Home Assistant Companion, Android-sensoren](https://companion.home-assistant.io/docs/core/sensors/) en [meldingsacties](https://companion.home-assistant.io/docs/notifications/actionable-notifications/)
+
+## Garageherkenning (v0.2.0)
+
+Zowel in live- als proefmodus vergelijkt de app de laatste drie minuten van de rit met garagecontouren en auto-inritten op © [OpenStreetMap-bijdragers](https://www.openstreetmap.org/copyright). De route wordt lokaal beoordeeld. De openbare Overpass-dienst ontvangt bij een nieuwe kaartopvraag het afgeronde zoekcentrum (drie decimalen); de app hergebruikt de kaart maximaal een dag. Thuis en andere ingestelde uitzonderingen blijven voorrang houden.
+
+Bij een duidelijke rit door een gemarkeerde ingang naar de binnenkant van een bovengrondse parkeergarage slaat de app straatparkeren over. Bij een ondergrondse garage, een onduidelijke eindpositie nabij een inrit of een mislukte kaartopvraag vraagt de telefoon **Garage** of **Op straat**. Kies Garage om over te slaan. Op straat hervat de controle van zone en betaaltijd. Dit werkt voor garages die op de kaart staan. Als de gps-meting al bij aankomst te oud is, blijft de bestaande melding om zelf te controleren gelden.
+
+### Drie scenario’s thuis testen
+
+Laat **live uit**. Ga naar **Instellingen → Hulpmiddelen → Gebeurtenissen** en verstuur **parkeerhulp_garageproef** met lege gebeurtenisgegevens. Je krijgt één melding met de uitkomst van drie gesimuleerde routes: inrijden, voorbijrijden en naast de inrit stoppen. Er worden geen ritten, openstaande keuzes of parkeersessies gewijzigd. Daarna kun je in proefmodus met je eigen auto testen.
