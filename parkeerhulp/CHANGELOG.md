@@ -1,3 +1,7 @@
+## 0.3.1
+
+- Eigen Parkeerhulp-icoon in Home Assistant.
+
 ## 0.3.0
 
 - Android Auto als extra ritsignaal, ook via USB. Een onbekende auto krijgt een kentekenkeuze per rit.

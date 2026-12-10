@@ -1,6 +1,6 @@
 name: Parkeerhulp
 description: Straatparkeren met Bluetooth, locatie en Mijn Stadsparkeren
-version: 0.3.0
+version: 0.3.1
 slug: parkeerhulp
 arch: [amd64]
 startup: application
