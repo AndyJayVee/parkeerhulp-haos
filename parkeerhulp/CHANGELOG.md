@@ -1,3 +1,7 @@
+## 0.4.1
+
+- Parkeerblauw icoon met een felgroen vinkje.
+
 ## 0.4.0
 
 - Optionele dynamische gps via Android Companion. Interval van 30 of 5 seconden, extra locatieverzoek bij aankomst en diagnose in proefmodus.
