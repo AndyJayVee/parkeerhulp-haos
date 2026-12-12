@@ -1,3 +1,7 @@
+## 0.3.2
+
+- Ritdiagnose in proefmodus met telefoonmeldingen en logboekregels voor Bluetooth, Android Auto, gps, rit en aankomst.
+
 ## 0.3.1
 
 - Eigen Parkeerhulp-icoon in Home Assistant.

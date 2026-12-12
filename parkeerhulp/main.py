@@ -31,8 +31,10 @@ class App:
         self.aa_known = set()
         self.depart_choice = None
         self.depart_plate = None
+        self.gps_warning = False
         self.garages = GarageMap()
         self.rides, self.bt, self.fix = {}, None, None
+        self.bt_available = True
 
     def save(self):
         tmp = self.path.with_suffix('.tmp')
@@ -53,6 +55,39 @@ class App:
         if actions:
             data['actions'] = actions
         await self.api('/services/notify/' + self.cfg['notify_service'], dict(title='Parkeerhulp', message=message, data=data))
+
+    async def diagnose(self, stage, message):
+        if self.cfg['live']:
+            return
+        log.info('Ritdiagnose · %s', message)
+        try:
+            await asyncio.wait_for(self.notify('Proef · ' + message, tag='rit-' + stage), timeout=3)
+        except Exception as error:
+            log.warning('Diagnosemelding mislukt (%s)', type(error).__name__)
+
+    async def begin_ride(self, key):
+        first_connection = not self.rides
+        ride = self.new_ride()
+        self.rides[key] = ride
+        source = 'Android Auto' if key == AA else 'Bluetooth-apparaat'
+        await self.diagnose('verbinding', source + ' verbonden.')
+        if first_connection:
+            self.gps_warning = False
+        if first_connection and ride['first']:
+            await self.gps_received(ride['first'])
+
+    async def gps_received(self, fix):
+        await self.diagnose('gps', f"Gps ontvangen, nauwkeurigheid {fix['acc']:.0f} m.")
+
+    async def disconnected(self, source, ride):
+        await self.diagnose('los', source + ' losgekoppeld.')
+        if ride['driven']:
+            return
+        if ride['first'] is None or ride['first']['ts'] == ride['last']['ts']:
+            reason = 'te weinig recente gps-metingen met een nauwkeurigheid van 45 m of beter'
+        else:
+            reason = 'onvoldoende verplaatsing voor de ritdrempel van 250 m plus gps-marges'
+        await self.diagnose('reden', source + ' · Rit overgeslagen wegens ' + reason + '.')
 
     async def ask(self, p, title, labels):
         p['choices'] = labels
@@ -241,8 +276,15 @@ class App:
     async def gps(self, state):
         fix = location(state)
         if not fix or abs(time.time()-fix['ts']) > 90:
+            if self.rides and not self.gps_warning:
+                self.gps_warning = True
+                reason = 'ouder dan 90 seconden' if fix else 'onvolledig of onvoldoende nauwkeurig (maximaal 45 m)'
+                await self.diagnose('gpsfout', 'Gps-meting overgeslagen · ' + reason + '.')
             return
         self.fix = fix
+        if self.rides and all(r['first'] is None for r in self.rides.values()):
+            await self.gps_received(fix)
+        already_driving = any(r['driven'] for r in self.rides.values())
         for ride in self.rides.values():
             if ride['first'] is None:
                 ride['first'] = fix
@@ -253,6 +295,8 @@ class App:
                 continue
             ride['trace'] = [v for v in history[-59:] if fix['ts']-v['ts'] <= 180] + [fix]
             ride['last'] = fix
+        if not already_driving and any(r['driven'] for r in self.rides.values()):
+            await self.diagnose('rit', 'Autorit herkend.')
         await self.check_departure(fix)
 
     async def check_departure(self, fix):
@@ -271,7 +315,7 @@ class App:
         value = (state or {}).get('state')
         if value == 'on' and not self.aa_online:
             self.aa_online = True
-            self.rides[AA] = self.new_ride()
+            await self.begin_ride(AA)
             self.aa_known = {m for m in self.bt or {} if self.db['cars'].get(m)}
             if self.db['pending']:
                 self.db['pending'] = None
@@ -288,11 +332,19 @@ class App:
         self.aa_online = False
         self.depart_choice = self.depart_plate = None
         ride = self.rides.pop(AA, None)
-        if value != 'off' or not ride or not ride['driven'] or self.db['active']:
+        if value != 'off' or not ride:
+            await self.diagnose('reden', 'Android Auto-sensor uitgevallen. Aankomst onbekend.')
+            return
+        await self.disconnected('Android Auto', ride)
+        if self.db['active']:
+            await self.diagnose('reden', 'Er is al een parkeersessie. Geen nieuwe start.')
+            return
+        if not ride['driven']:
             return
         # Bij Bluetooth én projectie hoort de aankomst bij één rit.
         linked = self.aa_known
         if len(linked) == 1 and next(iter(linked)) in (self.bt or {}):
+            await self.diagnose('wacht', 'Wachten tot de Bluetooth-verbinding met de auto verbreekt.')
             self.rides[next(iter(linked))] = ride
             return
         self.rides.clear()
@@ -304,25 +356,40 @@ class App:
         before = self.bt or {}
         self.bt = current
         if current is None:
+            if self.bt_available:
+                await self.diagnose('sensor', 'Bluetooth-sensor of apparatenlijst ontbreekt. Bluetooth-ritdetectie onderbroken.')
+            self.bt_available = False
             self.rides = {k:v for k,v in self.rides.items() if k == AA}
             return
+        self.bt_available = True
         if self.aa_online:
             self.aa_known.update(m for m in current if self.db['cars'].get(m))
         for mac in current.keys()-before.keys():
             if mac in self.db['cars'] and self.db['cars'][mac] is None:
                 continue
-            self.rides[mac] = self.new_ride()
+            await self.begin_ride(mac)
             if self.db['pending'] and self.db['pending']['mac'] == mac:
                 self.db['pending'] = None
                 self.save()
         arrivals = []
         for mac in before.keys()-current.keys():
             ride = self.rides.pop(mac, None)
+            if ride:
+                if self.aa_online:
+                    await self.diagnose('los', 'Bluetooth losgekoppeld. Android Auto is nog actief.')
+                else:
+                    await self.disconnected('Bluetooth', ride)
             if ride and ride['driven']:
                 arrivals.append((mac,ride['last'],ride['trace']))
         known = [r for r in arrivals if self.db['cars'].get(r[0])]
         arrivals = known or arrivals
-        if self.aa_online or not arrivals or self.db['active'] or any(self.db['cars'].get(m) for m in current):
+        if self.aa_online or not arrivals:
+            return
+        if self.db['active']:
+            await self.diagnose('reden', 'Er is al een parkeersessie. Geen nieuwe start.')
+            return
+        if any(self.db['cars'].get(m) for m in current):
+            await self.diagnose('wacht', 'Een bekende auto is nog verbonden.')
             return
         if len(arrivals) != 1:
             await self.notify('Meerdere Bluetooth-apparaten tegelijk losgekoppeld. Controleer parkeren zelf.')
@@ -332,11 +399,16 @@ class App:
 
     async def arrived(self, mac, name, fix, trace, via_aa=False):
         if not fix or abs(time.time()-fix['ts']) > 90:
+            log.info('Geen recente parkeerlocatie bij aankomst.')
             await self.notify('Geen recente parkeerlocatie. Controleer parkeren zelf.')
             return
         excluded = fix['place'].lower() in [z.lower() for z in self.cfg['uitzonderingen']]
+        if excluded:
+            await self.diagnose('locatie', 'Locatie is een uitzondering. Parkeren overgeslagen.')
         if excluded and (mac == AA or mac in self.db['cars']):
             return
+        if not excluded:
+            await self.diagnose('locatie', 'Parkeerlocatie controleren.')
         p = dict(excluded=excluded, id=secrets.token_hex(8), created=time.time(), mac=mac, name=name, via_aa=via_aa, fix=fix, trace=trace, choices=[])
         self.db['pending'] = p
         self.save()
@@ -356,6 +428,7 @@ class App:
                 raise RuntimeError('Geen HA-toegang')
             for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen','parkeerhulp_garageproef'),1):
                 await ws.send_json(dict(id=i,type='subscribe_events',event_type=name))
+            log.info('Home Assistant verbonden. Ritdiagnose %s.', 'uit' if self.cfg['live'] else 'aan')
             # Oude ritten worden niet achteraf als nieuwe parkeeracties geboekt.
             await self.gps(await self.api('/states/'+self.cfg['tracker']))
             await self.bluetooth(await self.api('/states/'+self.cfg['bluetooth_sensor']))

@@ -147,3 +147,42 @@ class Flow(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Ritdiagnose(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = Flow.asyncSetUp
+
+    def messages(self):
+        return [call.args[0] for call in self.a.notify.await_args_list]
+
+    async def test_short_ride(self):
+        await self.a.bluetooth(bt(self.device))
+        await self.a.gps(None)
+        await self.a.gps(None)
+        await self.a.bluetooth(bt())
+        self.assertEqual(sum('Gps-meting overgeslagen' in m for m in self.messages()), 1)
+        self.assertIn('te weinig recente gps', self.messages()[-1])
+        self.assertIsNone(self.a.db['pending'])
+
+    async def test_live_silent(self):
+        self.a.cfg['live'] = True
+        await self.a.bluetooth(bt(self.device))
+        await self.a.bluetooth(bt())
+        self.a.notify.assert_not_awaited()
+
+    async def test_notification_failure_preserves_ride(self):
+        self.a.notify.side_effect = TimeoutError()
+        await self.a.bluetooth(bt(self.device))
+        self.assertIn(self.mac, self.a.rides)
+
+    async def test_ride_sequence(self):
+        from datetime import datetime, timezone
+        self.a.fix = fix(52)
+        await self.a.bluetooth(bt(self.device))
+        for lat in (52.01, 52.02):
+            await self.a.gps(dict(state='not_home', last_updated=datetime.now(timezone.utc).isoformat(),
+                                  attributes=dict(latitude=lat, longitude=5, gps_accuracy=5)))
+        await self.a.bluetooth(bt())
+        self.assertEqual([call.kwargs['tag'] for call in self.a.notify.await_args_list[:-1]],
+                         ['rit-verbinding', 'rit-gps', 'rit-rit', 'rit-los', 'rit-locatie'])
+        self.assertIsNotNone(self.a.db['pending'])
