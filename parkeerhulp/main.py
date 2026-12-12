@@ -4,11 +4,13 @@ import logging
 import os
 import re
 import secrets
+import signal
 import time
 from pathlib import Path
 import aiohttp
 
 from garage import GarageMap, classify, garage_examples
+from dynamic_gps import DynamicGPS
 from engine import devices, location, moved, plate
 from portal import parking
 from zones import resolve
@@ -31,6 +33,7 @@ class App:
         self.aa_known = set()
         self.depart_choice = None
         self.depart_plate = None
+        self.dynamic = DynamicGPS(self)
         self.gps_warning = False
         self.garages = GarageMap()
         self.rides, self.bt, self.fix = {}, None, None
@@ -69,6 +72,9 @@ class App:
         first_connection = not self.rides
         ride = self.new_ride()
         self.rides[key] = ride
+        if first_connection:
+            self.dynamic.previous = ride["first"]
+            await self.dynamic.sync()
         source = 'Android Auto' if key == AA else 'Bluetooth-apparaat'
         await self.diagnose('verbinding', source + ' verbonden.')
         if first_connection:
@@ -297,6 +303,7 @@ class App:
             ride['last'] = fix
         if not already_driving and any(r['driven'] for r in self.rides.values()):
             await self.diagnose('rit', 'Autorit herkend.')
+        await self.dynamic.sample(fix)
         await self.check_departure(fix)
 
     async def check_departure(self, fix):
@@ -398,6 +405,11 @@ class App:
         await self.arrived(mac, before[mac], fix, trace)
 
     async def arrived(self, mac, name, fix, trace, via_aa=False):
+        updated = await self.dynamic.arrival(fix)
+        if updated is not fix:
+            fix = updated
+            trace = [point for point in trace if fix['ts'] - point['ts'] <= 180] + [fix]
+        await self.dynamic.sync()
         if not fix or abs(time.time()-fix['ts']) > 90:
             log.info('Geen recente parkeerlocatie bij aankomst.')
             await self.notify('Geen recente parkeerlocatie. Controleer parkeren zelf.')
@@ -419,6 +431,8 @@ class App:
 
     async def connect(self):
         self.bt, self.fix, self.rides = None, None, {}
+        self.dynamic.interval = None
+        self.dynamic.retry_after = 0
         self.aa_online = False
         self.depart_choice = self.depart_plate = None
         async with self.http.ws_connect('ws://supervisor/core/websocket', heartbeat=30) as ws:
@@ -438,6 +452,7 @@ class App:
                 if error.status != 404:
                     raise
                 log.info('Android Auto-sensor ontbreekt: %s. Bluetooth blijft actief.', self.aa_sensor)
+            await self.dynamic.sync()
             async for msg in ws:
                 if msg.type != aiohttp.WSMsgType.TEXT:
                     break
@@ -455,6 +470,10 @@ class App:
                         await self.gps(state)
                     if data['entity_id'] == self.cfg['bluetooth_sensor']:
                         await self.bluetooth(state)
+                    connection_changed = data['entity_id'] in (self.aa_sensor, self.cfg['bluetooth_sensor'])
+                    retry_due = self.dynamic.retry_after and time.monotonic() >= self.dynamic.retry_after
+                    if connection_changed or retry_due:
+                        await self.dynamic.sync()
                 elif kind == 'mobile_app_notification_action':
                     await self.reply(data)
                 elif kind == 'parkeerhulp_auto_wijzigen' and event['context'].get('user_id'):
@@ -493,15 +512,25 @@ async def main():
         raise SystemExit('Vul de app-instellingen in en start opnieuw.')
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as http:
         app = App(http, options)
-        while True:
-            try:
-                s = app.db['active']
-                if s and s['status'] != 'actief':
-                    await app.notify('Er is een onbevestigde sessie. Controleer het portaal en volg Herstel.')
-                await app.connect()
-            except Exception as e:
-                log.error('HA-verbinding of verwerking onderbroken: %s', type(e).__name__)
-            await asyncio.sleep(10)
+        task = asyncio.current_task()
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+        try:
+            await run(app)
+        finally:
+            app.rides.clear()
+            await app.dynamic.sync()
+
+
+async def run(app):
+    while True:
+        try:
+            s = app.db['active']
+            if s and s['status'] != 'actief':
+                await app.notify('Er is een onbevestigde sessie. Controleer het portaal en volg Herstel.')
+            await app.connect()
+        except Exception as e:
+            log.error('HA-verbinding of verwerking onderbroken: %s', type(e).__name__)
+        await asyncio.sleep(10)
 
 
 if __name__ == '__main__':

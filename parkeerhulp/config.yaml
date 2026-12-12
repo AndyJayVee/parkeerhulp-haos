@@ -1,6 +1,6 @@
 name: Parkeerhulp
 description: Straatparkeren met Bluetooth, locatie en Mijn Stadsparkeren
-version: 0.3.2
+version: 0.4.0
 slug: parkeerhulp
 arch: [amd64]
 startup: application
@@ -14,6 +14,7 @@ options:
   notify_service: mobile_app_telefoon
   gebruikersnaam: ''
   wachtwoord: ''
+  dynamische_gps: false
   live: false
   uitzonderingen: [home]
 schema:
@@ -23,5 +24,6 @@ schema:
   notify_service: str
   gebruikersnaam: str
   wachtwoord: password
+  dynamische_gps: bool?
   live: bool
   uitzonderingen: [str]

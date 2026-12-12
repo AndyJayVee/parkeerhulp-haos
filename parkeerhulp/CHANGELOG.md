@@ -1,3 +1,7 @@
+## 0.4.0
+
+- Optionele dynamische gps via Android Companion. Interval van 30 of 5 seconden, extra locatieverzoek bij aankomst en diagnose in proefmodus.
+
 ## 0.3.2
 
 - Ritdiagnose in proefmodus met telefoonmeldingen en logboekregels voor Bluetooth, Android Auto, gps, rit en aankomst.
