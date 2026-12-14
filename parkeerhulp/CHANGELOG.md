@@ -1,3 +1,7 @@
+## 0.5.0
+
+- Tik op de kentekenvraag om het invoerscherm in Home Assistant te openen. Na opslaan volgt een bevestiging.
+
 ## 0.4.1
 
 - Parkeerblauw icoon met een felgroen vinkje.

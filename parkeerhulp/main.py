@@ -13,6 +13,7 @@ from garage import GarageMap, classify, garage_examples
 from dynamic_gps import DynamicGPS
 from engine import devices, location, moved, plate
 from portal import parking
+from registration import app_url, start_ui, registration_pending
 from zones import resolve
 
 AA = 'android_auto'
@@ -33,6 +34,8 @@ class App:
         self.aa_known = set()
         self.depart_choice = None
         self.depart_plate = None
+        self.event_lock = asyncio.Lock()
+        self.ui_url = None
         self.dynamic = DynamicGPS(self)
         self.gps_warning = False
         self.garages = GarageMap()
@@ -57,6 +60,9 @@ class App:
         data = dict(tag=tag, priority='high', ttl=0)
         if actions:
             data['actions'] = actions
+            if tag == 'parkeerhulp-vraag' and registration_pending(self.db['pending']) and self.ui_url:
+                data['clickAction'] = self.ui_url
+                message += ' Tik op deze melding om het kenteken in te vullen.'
         await self.api('/services/notify/' + self.cfg['notify_service'], dict(title='Parkeerhulp', message=message, data=data))
 
     async def diagnose(self, stage, message):
@@ -111,6 +117,8 @@ class App:
         labels = [('Kenteken invoeren', 'type'), ('Negeren', 'ignore')]
         if known:
             labels.insert(0, ('Bestaand kenteken', 'choose'))
+        if not self.ui_url and self.http:
+            self.ui_url = await app_url(self)
         await self.ask(p, f"Welk kenteken hoort bij {p['name']}?", labels)
 
     async def choose(self, p, index=0):
@@ -272,6 +280,12 @@ class App:
         else:
             self.db['cars'][p['mac']] = value
         self.save()
+        confirmation = 'Kenteken ontvangen voor deze rit.' if p['mac'] == AA else 'Kenteken opgeslagen voor dit apparaat.'
+        log.info(confirmation)
+        try:
+            await self.notify(confirmation, tag='parkeerhulp-kenteken')
+        except Exception as error:
+            log.warning('Kentekenbevestiging mislukt (%s)', type(error).__name__)
         if p.get('excluded') or not await self.eligible(p):
             self.db['pending'] = None
             self.save()
@@ -462,48 +476,49 @@ class App:
                 event = packet.get('event',{})
                 data = event.get('data',{})
                 kind = event.get('event_type')
-                if kind == 'state_changed':
-                    state = data.get('new_state')
-                    if data['entity_id'] == self.aa_sensor:
-                        await self.android_auto(state)
-                    if data['entity_id'] == self.cfg['tracker']:
-                        await self.gps(state)
-                    if data['entity_id'] == self.cfg['bluetooth_sensor']:
-                        await self.bluetooth(state)
-                    connection_changed = data['entity_id'] in (self.aa_sensor, self.cfg['bluetooth_sensor'])
-                    retry_due = self.dynamic.retry_after and time.monotonic() >= self.dynamic.retry_after
-                    if connection_changed or retry_due:
-                        await self.dynamic.sync()
-                elif kind == 'mobile_app_notification_action':
-                    await self.reply(data)
-                elif kind == 'parkeerhulp_auto_wijzigen' and event['context'].get('user_id'):
-                    mac = str(data.get('adres', '')).upper()
-                    value = plate(str(data.get('kenteken','')))
-                    if mac in self.db['cars'] and not self.db['active'] and not self.db['pending']:
-                        if data.get('vergeten') is True:
-                            del self.db['cars'][mac]
-                        elif value:
-                            self.db['cars'][mac] = value
-                        else:
-                            continue
-                        self.save()
-                        await self.notify('Autokoppeling bijgewerkt.')
-                elif kind == 'parkeerhulp_garageproef' and event['context'].get('user_id'):
-                    await self.garage_demo()
-                elif kind == 'parkeerhulp_portaalproef' and event['context'].get('user_id'):
-                    value, code = plate(str(data.get('kenteken',''))), str(data.get('zone',''))
-                    if value and re.fullmatch(r'\d{1,10}',code):
-                        try:
-                            await parking(self.cfg,'start',value,code,False)
-                            await self.notify('Portaalproef gelukt. Kenteken en zone geselecteerd. Er is niets gestart.')
-                        except Exception as e:
-                            await self.notify('Portaalproef mislukt (' + type(e).__name__ + '). Er is niets gestart.')
-                elif kind == 'parkeerhulp_hersteld':
-                    s = self.db['active']
-                    if s and event['context'].get('user_id') and data.get('kenteken') == s['plate'] and data.get('sessie_gesloten') is True:
-                        self.db['active'] = None
-                        self.save()
-                        await self.notify('Lokale sessie gewist na je controle.')
+                async with self.event_lock:
+                    if kind == 'state_changed':
+                        state = data.get('new_state')
+                        if data['entity_id'] == self.aa_sensor:
+                            await self.android_auto(state)
+                        if data['entity_id'] == self.cfg['tracker']:
+                            await self.gps(state)
+                        if data['entity_id'] == self.cfg['bluetooth_sensor']:
+                            await self.bluetooth(state)
+                        connection_changed = data['entity_id'] in (self.aa_sensor, self.cfg['bluetooth_sensor'])
+                        retry_due = self.dynamic.retry_after and time.monotonic() >= self.dynamic.retry_after
+                        if connection_changed or retry_due:
+                            await self.dynamic.sync()
+                    elif kind == 'mobile_app_notification_action':
+                        await self.reply(data)
+                    elif kind == 'parkeerhulp_auto_wijzigen' and event['context'].get('user_id'):
+                        mac = str(data.get('adres', '')).upper()
+                        value = plate(str(data.get('kenteken','')))
+                        if mac in self.db['cars'] and not self.db['active'] and not self.db['pending']:
+                            if data.get('vergeten') is True:
+                                del self.db['cars'][mac]
+                            elif value:
+                                self.db['cars'][mac] = value
+                            else:
+                                continue
+                            self.save()
+                            await self.notify('Autokoppeling bijgewerkt.')
+                    elif kind == 'parkeerhulp_garageproef' and event['context'].get('user_id'):
+                        await self.garage_demo()
+                    elif kind == 'parkeerhulp_portaalproef' and event['context'].get('user_id'):
+                        value, code = plate(str(data.get('kenteken',''))), str(data.get('zone',''))
+                        if value and re.fullmatch(r'\d{1,10}',code):
+                            try:
+                                await parking(self.cfg,'start',value,code,False)
+                                await self.notify('Portaalproef gelukt. Kenteken en zone geselecteerd. Er is niets gestart.')
+                            except Exception as e:
+                                await self.notify('Portaalproef mislukt (' + type(e).__name__ + '). Er is niets gestart.')
+                    elif kind == 'parkeerhulp_hersteld':
+                        s = self.db['active']
+                        if s and event['context'].get('user_id') and data.get('kenteken') == s['plate'] and data.get('sessie_gesloten') is True:
+                            self.db['active'] = None
+                            self.save()
+                            await self.notify('Lokale sessie gewist na je controle.')
 
 
 async def main():
@@ -512,11 +527,13 @@ async def main():
         raise SystemExit('Vul de app-instellingen in en start opnieuw.')
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as http:
         app = App(http, options)
+        runner = await start_ui(app)
         task = asyncio.current_task()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
         try:
             await run(app)
         finally:
+            await runner.cleanup()
             app.rides.clear()
             await app.dynamic.sync()
 
