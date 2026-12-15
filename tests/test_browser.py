@@ -139,3 +139,42 @@ class Browser(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(await portal.check_submit(page.locator('#start')))
             finally:
                 await browser.close()
+
+    async def test_guest_registration(self):
+        html = """<label>Zone<select><option>36030</option></select></label>
+        <div id="picker" onclick="menu.hidden=false">Kenteken selecteren</div>
+        <div id="menu" hidden>
+          <div onclick="menu.hidden=true; picker.textContent='Gast'; guest.hidden=false; window.guestClicked=true">
+            <span>GAST</span><span>Gast aanmelden</span></div>
+          <div onclick="menu.hidden=true; picker.textContent='12-AB-34'; start.disabled=false"><span>12-AB-34</span> Auto</div>
+        </div>
+        <section id="guest" hidden oninput="start.disabled=!(person.value && registration.value && description.value)">
+          <h3>Gast aanmelden</h3>
+          <div><span>Naam</span><input id="person"></div>
+          <div><span>Kenteken</span><input id="registration"></div>
+          <div><span>Beschrijving</span><input id="description"></div>
+        </section>
+        <button id="start" disabled style="background:#0749da" onclick="window.booked=true">Parkeeractie starten</button>"""
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(executable_path=os.environ['CHROMIUM_BIN'], args=['--no-sandbox'])
+            try:
+                page = await browser.new_page()
+                page.set_default_timeout(700)
+                @asynccontextmanager
+                async def dashboard(_cfg):
+                    await page.set_content(html)
+                    yield page
+                with patch.object(portal, 'dashboard', dashboard):
+                    cfg = dict(gastnaam='Testpersoon')
+                    await portal.parking(cfg, 'start', '12AB34', '36030')
+                    self.assertIsNone(await page.evaluate('window.guestClicked'))
+                    with self.assertRaisesRegex(portal.PortalError, 'gastnaam'):
+                        await portal.parking({}, 'start', '98XY76', '36030')
+                    self.assertIsNone(await page.evaluate('window.guestClicked'))
+                    result = await portal.parking(cfg, 'start', '98XY76', '36030')
+                    self.assertEqual(result, 'gast')
+                    self.assertEqual(await page.evaluate('[person.value,registration.value,description.value]'),
+                                     ['Testpersoon','98XY76','Parkeerhulp'])
+                    self.assertIsNone(await page.evaluate('window.booked'))
+            finally:
+                await browser.close()

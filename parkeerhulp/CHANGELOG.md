@@ -1,3 +1,7 @@
+## 0.6.0
+
+- Optioneel gastparkeren bij een ontbrekend kenteken. Vul gastnaam in om dit te activeren. De portaalproef vermeldt of de gastoptie is gebruikt.
+
 ## 0.5.4
 
 - Herken de welkomsttegel, klik de zone en het kenteken in de keuzelijsten aan en controleer beide selecties en de actieve blauwe startknop. De portaalproef stopt vóór de definitieve klik.

@@ -18,7 +18,7 @@ Een antwoord op een oude melding mag de auto nog koppelen. Een parkeeropdracht v
 
 ## De site testen zonder te boeken
 
-Gebruik een Stadsparkeren-account met e-mailadres, wachtwoord en kenteken dat al in het portaal staat. Een lokaal nieuw kenteken wordt nog niet automatisch in je provideraccount geregistreerd. Vul je inloggegevens in de app-configuratie in en herstart. Laat **live** uit.
+Gebruik een Stadsparkeren-account met e-mailadres, wachtwoord en een geregistreerd kenteken of vul voor een leenauto de gastnaam in. Vul je inloggegevens in de app-configuratie in en herstart. Laat **live** uit.
 
 Open in Home Assistant **Ontwikkelaarstools → Gebeurtenissen**. Stuur de gebeurtenis **parkeerhulp_portaalproef** met deze gegevens, aangepast naar je eigen kenteken en een bekende betaalzone:
 
@@ -95,3 +95,7 @@ Ook onbekende gekoppelde apparaten kunnen gps activeren. Kies bij de kentekenvra
 Tik op de tekst van een nieuwe kentekenmelding of open Parkeerhulp via **Webinterface openen** in Home Assistant. Controleer het getoonde apparaat. Typ je kenteken met of zonder streepjes en tik op **Opslaan**. Voor een accessoire kies je **Dit apparaat negeren**. Bij Android Auto zonder herkende Bluetooth-auto geldt het kenteken alleen voor deze rit. De antwoordknop in de uitgeklapte melding blijft beschikbaar.
 
 Het scherm toont de huidige open kentekenvraag. Een eerdere melding kan dus naar de nieuwste vraag leiden. Een al geopend formulier vervalt zodra de vraag wijzigt. De bevestiging geldt voor het kenteken. Controleer de aparte melding voor de parkeerstatus. Een oude vraag kan nog een koppeling opslaan, maar na tien minuten vervalt de parkeeropdracht.
+
+## Gast aanmelden (0.6.0)
+
+Vul bij **gastnaam** de naam in die je bij Stadsparkeren wilt opgeven voor gastparkeren. Laat dit veld leeg om de gastoptie uit te zetten. Parkeerhulp zoekt eerst het gekoppelde kenteken. Ontbreekt het en is Gast aanmelden beschikbaar, dan vult Parkeerhulp de ingestelde naam, het gekoppelde kenteken en de beschrijving Parkeerhulp in. De naam geldt voor alle gastacties. De portaalproef stopt voor de definitieve start en meldt of de gastgegevens zijn gecontroleerd. Test met een eigen, niet in het portaal geregistreerd kenteken en laat live uit. Bij live gebruik loopt de gastactie via je eigen account.

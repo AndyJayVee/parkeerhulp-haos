@@ -202,7 +202,11 @@ class App:
         self.save()
         try:
             if live or self.cfg['gebruikersnaam']:
-                session['marker'] = await parking(self.cfg, 'start', session['plate'], code, live)
+                result = await parking(self.cfg, 'start', session['plate'], code, live)
+                if live:
+                    session['marker'] = result
+                elif result == 'gast':
+                    session['guest_preview'] = True
             session['status'] = 'actief'
             self.save()
         except Exception as e:
@@ -212,7 +216,10 @@ class App:
                 self.save()
             await self.notify('Start niet bevestigd. Controleer Mijn Stadsparkeren. Zie Herstel in de handleiding.')
             return
-        await self.notify(('Parkeren gestart' if live else 'Proefstart') + f" · {session['plate']} · zone {code}")
+        status = 'Parkeren gestart' if live else 'Proefstart'
+        if session.get('guest_preview'):
+            status += ' als gast'
+        await self.notify(status + f" · {session['plate']} · zone {code}")
 
     async def stop(self, s):
         s['status'] = 'stop_onzeker'
@@ -511,14 +518,15 @@ class App:
                             await self.notify('Portaalproef: controleer het kenteken en de numerieke zonecode.')
                             continue
                         try:
-                            await parking(self.cfg, 'start', value, code, False)
+                            preview = await parking(self.cfg, 'start', value, code, False)
                         except Exception as error:
                             reason = str(error) if isinstance(error, PortalError) else type(error).__name__
                             log.warning('Portaalproef mislukt: %s', reason)
                             await self.notify(f'Portaalproef mislukt: {reason}. Er is niets gestart.')
                         else:
                             log.info('Portaalproef gelukt. Geen parkeeractie gestart.')
-                            await self.notify('Portaalproef gelukt. Kenteken en zone geselecteerd. Er is niets gestart.')
+                            result = 'Gastgegevens en zone gecontroleerd' if preview == 'gast' else 'Kenteken en zone geselecteerd'
+                            await self.notify(f'Portaalproef gelukt. {result}. Er is niets gestart.')
                     elif kind == 'parkeerhulp_hersteld':
                         s = self.db['active']
                         if s and event['context'].get('user_id') and data.get('kenteken') == s['plate'] and data.get('sessie_gesloten') is True:

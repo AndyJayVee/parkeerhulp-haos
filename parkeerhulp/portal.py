@@ -142,7 +142,51 @@ def dashboard_tile(page):
     return page.get_by_text(label(r'^\s*parkeeractie\s+starten\s*(?:→|arrow_forward|arrow_right_alt)?\s*$')).filter(visible=True)
 
 
-async def select_value(page, pattern, value, value_pattern):
+def guest_name(options):
+    name = (options.get('gastnaam') or '').strip()
+    if not name:
+        raise PortalError('Kenteken ontbreekt. Vul gastnaam in bij Parkeerhulp om als gast te parkeren')
+    return name
+
+
+async def guest_field(page, caption):
+    title = label(r'^\s*' + caption + r'\s*[:*]?\s*$')
+    fields = page.get_by_label(title).or_(page.get_by_placeholder(title))
+    # Sommige formulieren tonen een los opschrift naast het invoerveld.
+    row = page.get_by_text(title).locator('xpath=ancestor::*[.//input or .//textarea][1]')
+    row = row.locator('xpath=self::*[count(.//input[not(@type="hidden")] | .//textarea)=1]')
+    if not await fields.filter(visible=True).count():
+        fields = row.locator('input, textarea')
+    fields = fields.and_(page.locator(
+        'input:not([type=hidden]):not([disabled]):not([readonly]), textarea:not([disabled])'
+    )).filter(visible=True)
+    await fields.first.wait_for()
+    return await unique(fields)
+
+
+async def fill_guest(page, options, plate):
+    values = [('Naam', guest_name(options)), ('Kenteken', plate), ('Beschrijving', 'Parkeerhulp')]
+    fields = []
+    for caption, value in values:
+        with step('Gast aanmelden · ' + caption):
+            field = await guest_field(page, caption)
+            await field.click()
+            await field.fill(value)
+            await field.blur()
+            fields.append((field, value, caption))
+    return fields
+
+
+async def verify_guest(fields):
+    for field, value, caption in fields:
+        actual = (await field.input_value()).strip()
+        if caption == 'Kenteken':
+            actual = actual.upper().replace('-', '').replace(' ', '')
+        if actual != value:
+            raise PortalError('Gastgegevens controleren · ' + caption)
+
+
+async def select_value(page, pattern, value, value_pattern, options=None):
     zone = pattern == 'locatie|zone'
     fields = page.get_by_label(label(pattern)).or_(page.get_by_placeholder(label(pattern)))
     if not zone:
@@ -152,10 +196,17 @@ async def select_value(page, pattern, value, value_pattern):
     field = fields.first
     if await field.evaluate("e => e.tagName === 'SELECT'"):
         field = await unique(fields)
-        options = [o for o in await field.locator('option').all() if value_pattern.search(await o.inner_text())]
-        if len(options) != 1:
+        choices = await field.locator('option').all()
+        matches = [o for o in choices if value_pattern.search(await o.inner_text())]
+        if not zone and not matches:
+            guests = [o for o in choices if (await o.inner_text()).strip().lower() == 'gast aanmelden']
+            if len(guests) == 1:
+                guest_name(options)
+                await field.select_option(index=await guests[0].evaluate('o => o.index'))
+                return None
+        if len(matches) != 1:
             raise PortalError('Geen unieke optie voor ' + ('zone' if zone else 'kenteken'))
-        await field.select_option(index=await options[0].evaluate('o => o.index'))
+        await field.select_option(index=await matches[0].evaluate('o => o.index'))
         return field, True
 
     if zone:
@@ -169,7 +220,17 @@ async def select_value(page, pattern, value, value_pattern):
     rows = page.locator('[role=option], li, .dropdown-item, [role=menuitem], mat-option').filter(has_text=prefix)
     badges = page.get_by_text(label(r'^\s*' + value_pattern.pattern + r'\s*$'))
     candidates = rows.or_(badges).filter(visible=True)
-    await candidates.first.wait_for()
+    try:
+        await candidates.first.wait_for()
+    except BrowserTimeout:
+        if zone or await candidates.count():
+            raise
+        guest = page.get_by_text(label(r'^\s*(?:GAST\s*)?Gast aanmelden\s*$')).filter(visible=True)
+        if await guest.count() != 1:
+            raise PortalError('Kenteken ontbreekt en geen unieke gastoptie zichtbaar') from None
+        guest_name(options)
+        await guest.click()
+        return None
     if await rows.filter(visible=True).count():
         target = await unique(rows)
     else:
@@ -240,7 +301,10 @@ async def parking(options, operation, plate, zone, mutate=False, marker=None):
             with step('Parkeerzone selecteren'):
                 selected_zone = await select_value(page, r'locatie|zone', zone, code)
             with step('Kenteken selecteren'):
-                selected_plate = await select_value(page, r'kenteken', plate, vehicle)
+                selected_plate = await select_value(page, r'kenteken', plate, vehicle, options)
+            guest_fields = None
+            if selected_plate is None:
+                guest_fields = await fill_guest(page, options, plate)
             with step('Definitieve startknop controleren'):
                 controls = start_controls(page)
                 await controls.first.wait_for()
@@ -252,9 +316,12 @@ async def parking(options, operation, plate, zone, mutate=False, marker=None):
                 else:
                     raise PortalError('Bevestigingsknop is niet blauw en actief')
                 await verify_selection(page, selected_zone, code, 'zone')
-                await verify_selection(page, selected_plate, vehicle, 'kenteken')
+                if guest_fields:
+                    await verify_guest(guest_fields)
+                else:
+                    await verify_selection(page, selected_plate, vehicle, 'kenteken')
             if not mutate:
-                return None
+                return 'gast' if guest_fields else None
             await submit.click()
             row = await session_row(page, plate, zone)
             # Een stabiel tijdstip maakt onderscheiding van een latere sessie mogelijk.
