@@ -11,7 +11,7 @@ from playwright.async_api import async_playwright
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'parkeerhulp'))
 import portal
 
-HTML = """<button id="open">Parkeeractie starten</button><main></main>
+HTML = """<style>button{background:#084bd9}</style><button id="open">Parkeeractie starten</button><main></main>
 <script>
 let main=document.querySelector('main');
 function dashboard(){
@@ -91,12 +91,51 @@ class Browser(unittest.IsolatedAsyncioTestCase):
                         await portal.dashboard_ready(page, 50)
                 await page.set_content("""<form><label>Zone<select><option value="5555">5555</option></select></label>
                     <label>Kenteken<select><option value="12AB34">12AB34</option></select></label>
-                    <button type="button" onclick="window.booked=true">Parkeeractie starten</button></form>""")
+                    <button style="background:#084bd9" type="button" onclick="window.booked=true">Parkeeractie starten</button></form>""")
                 @asynccontextmanager
                 async def dashboard(_cfg):
                     yield page
                 with patch.object(portal, 'dashboard', dashboard):
                     await portal.parking({}, 'start', '12AB34', '5555')
                     self.assertIsNone(await page.evaluate('window.booked'))
+            finally:
+                await browser.close()
+
+    async def test_click_tile_and_both_choices(self):
+        html = """<section id="welcome"><h1>Welkom bij Stadsparkeren!</h1>
+        <div onclick="welcome.hidden=true; details.hidden=false">Parkeeractie starten →</div></section>
+        <main id="details" hidden><h1>Parkeeractie starten</h1>
+        <input id="zone" placeholder="Zone plaats, nummer" oninput="choices.hidden=false">
+        <div hidden id="choices">
+          <div onclick="window.wrong=true"><span>236010</span> TA 19</div>
+          <div onclick="zone.value='36010, 36010'; choices.hidden=true; window.zoneClicked=true">
+          <span>36010</span> <span>36010</span></div>
+        </div>
+        <div id="car" onclick="cars.hidden=false">Kenteken selecteren</div>
+        <div hidden id="cars"><div>Gast aanmelden</div>
+          <div onclick="car.textContent='12-AB-34'; cars.hidden=true; start.style.background='#0749da'; window.plateClicked=true">
+          <span>12-AB-34</span> Auto</div></div>
+        <button id="start" style="background:#ccc" onclick="window.booked=true">Parkeeractie starten</button>
+        <button>+ Stop tijd</button></main>"""
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(executable_path=os.environ['CHROMIUM_BIN'], args=['--no-sandbox'])
+            try:
+                page = await browser.new_page()
+                await page.set_content(html)
+                await portal.dashboard_ready(page, 500)
+                @asynccontextmanager
+                async def dashboard(_cfg):
+                    yield page
+                with patch.object(portal, 'dashboard', dashboard):
+                    await portal.parking({}, 'start', '12AB34', '36010')
+                self.assertEqual(await page.evaluate('[!!window.zoneClicked, !!window.plateClicked, !!window.wrong, !!window.booked]'),
+                                 [True, True, False, False])
+                await page.set_content(html.replace("zone.value='36010, 36010'", "zone.value='236010, TA 19'"))
+                with patch.object(portal, 'dashboard', dashboard):
+                    with self.assertRaisesRegex(portal.PortalError, 'gekozen zone'):
+                        await portal.parking({}, 'start', '12AB34', '36010', True)
+                self.assertIsNone(await page.evaluate('window.booked'))
+                await page.eval_on_selector('#start', "e => e.style.background='#ccc'")
+                self.assertFalse(await portal.check_submit(page.locator('#start')))
             finally:
                 await browser.close()

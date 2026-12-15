@@ -1,3 +1,7 @@
+## 0.5.4
+
+- Herken de welkomsttegel, klik de zone en het kenteken in de keuzelijsten aan en controleer beide selecties en de actieve blauwe startknop. De portaalproef stopt vóór de definitieve klik.
+
 ## 0.5.3
 
 - Herken de startknop met pictogram of toegankelijk label, controleer op een open formulier en meld welk scherm de portaalproef blokkeert.
