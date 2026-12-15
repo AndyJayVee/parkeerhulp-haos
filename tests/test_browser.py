@@ -71,3 +71,32 @@ class Browser(unittest.IsolatedAsyncioTestCase):
             with portal.step('Kenteken selecteren'):
                 raise portal.BrowserTimeout('privé-inhoud')
         self.assertEqual(str(failure.exception), 'Kenteken selecteren · wachttijd verstreken')
+
+    async def test_dashboard_variants(self):
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(executable_path=os.environ['CHROMIUM_BIN'], args=['--no-sandbox'])
+            try:
+                page = await browser.new_page()
+                for caption in ['<button>add <span>Parkeeractie starten</span></button>',
+                                '<button aria-label="Parkeeractie starten">+</button>']:
+                    await page.set_content(caption)
+                    await portal.dashboard_ready(page, 500)
+                    self.assertEqual(await portal.start_controls(page).count(), 1)
+                for html, hint in [('<input type=password>', 'Inlogscherm'),
+                                   ('<input autocomplete=one-time-code>', 'verificatie'),
+                                   ('<h1>Dashboard</h1>', 'startknop ontbreekt'),
+                                   ('<dialog open>Welkom</dialog>', 'Dialoogvenster')]:
+                    await page.set_content(html)
+                    with self.assertRaisesRegex(portal.PortalError, hint):
+                        await portal.dashboard_ready(page, 50)
+                await page.set_content("""<form><label>Zone<select><option value="5555">5555</option></select></label>
+                    <label>Kenteken<select><option value="12AB34">12AB34</option></select></label>
+                    <button type="button" onclick="window.booked=true">Parkeeractie starten</button></form>""")
+                @asynccontextmanager
+                async def dashboard(_cfg):
+                    yield page
+                with patch.object(portal, 'dashboard', dashboard):
+                    await portal.parking({}, 'start', '12AB34', '5555')
+                    self.assertIsNone(await page.evaluate('window.booked'))
+            finally:
+                await browser.close()

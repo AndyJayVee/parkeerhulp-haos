@@ -40,6 +40,37 @@ def step(name):
         raise PortalError(f'{name} · {type(error).__name__}') from None
 
 
+def start_controls(page):
+    # Material Icons kan een pictogramnaam aan de toegankelijke naam toevoegen.
+    name = label(r'^(?:(?:add|add_circle|local_parking|play_arrow|\+)\s*)?parkeer\s*actie\s+starten\s*(?:chevron_right|arrow_forward|\+)?$')
+    controls = page.get_by_role('button', name=name).or_(page.get_by_role('link', name=name))
+    caption = page.get_by_text(label(r'^parkeer\s*actie\s+starten$'))
+    return controls.or_(page.locator('button, a, [role=button]').filter(has=caption)).filter(visible=True)
+
+
+async def dashboard_ready(page, timeout=25000):
+    controls = start_controls(page)
+    stop = page.get_by_text(label(r'^Stop\s*tijd$')).filter(visible=True)
+    try:
+        await controls.or_(stop).first.wait_for(timeout=timeout)
+    except BrowserTimeout:
+        if await page.locator('input[type=password]:visible').count():
+            raise PortalError('Inlogscherm opnieuw zichtbaar. Controleer je aanmelding') from None
+        if await page.locator('input[autocomplete=one-time-code]:visible').count() or await page.get_by_text(
+                label(r'verificatiecode|bevestigingscode|tweestapsverificatie')).filter(visible=True).count():
+            raise PortalError('Extra verificatie zichtbaar. Controleer Mijn Stadsparkeren') from None
+        if await page.get_by_role('dialog').count():
+            raise PortalError('Dialoogvenster zichtbaar. Controleer Mijn Stadsparkeren') from None
+        if await page.get_by_text(label(r'^Dashboard$')).filter(visible=True).count():
+            raise PortalError('Dashboard zichtbaar, startknop ontbreekt. Controleer je parkeeropties') from None
+        raise PortalError('Na inloggen geen herkenbaar dashboard. Controleer het scherm in Mijn Stadsparkeren') from None
+
+
+def zone_fields(page):
+    pattern = label(r'locatie|zone')
+    return page.get_by_label(pattern).or_(page.get_by_placeholder(pattern)).filter(visible=True)
+
+
 async def login(page, options):
     with step('Mijn Stadsparkeren openen'):
         response = await page.goto('https://' + HOST, wait_until='domcontentloaded', timeout=30000)
@@ -59,7 +90,7 @@ async def login(page, options):
     with step('Inloggen · controleer je gegevens en eventuele extra verificatie'):
         await password.wait_for(state='hidden', timeout=20000)
     with step('Parkeeractie starten vinden na inloggen'):
-        await page.get_by_text(label(r'^Parkeeractie starten$')).filter(visible=True).first.wait_for(timeout=25000)
+        await dashboard_ready(page)
 
 
 @asynccontextmanager
@@ -130,14 +161,19 @@ async def parking(options, operation, plate, zone, mutate=False, marker=None):
             if await page.get_by_text(label(r'^Stop\s*tijd$')).count():
                 raise PortalError('Er loopt al een sessie')
             with step('Parkeerformulier openen'):
-                await (await button(page, r'^Parkeeractie starten$')).click()
+                if not await zone_fields(page).count():
+                    opener = await unique(start_controls(page))
+                    if await opener.evaluate("e => !!e.closest('form, [role=dialog], mat-dialog-container')"):
+                        raise PortalError('Startknop in formulier of dialoog. Controleer de parkeerpagina')
+                    await opener.click()
             vehicle, code = tokens(plate, zone)
             with step('Parkeerzone selecteren'):
                 await select_value(page, r'locatie|zone', zone, code)
             with step('Kenteken selecteren'):
                 await select_value(page, r'kenteken', plate, vehicle)
             with step('Definitieve startknop controleren'):
-                submit = await button(page, r'^Parkeeractie starten$')
+                submit = await unique(start_controls(page))
+                await submit.click(trial=True)
             if not mutate:
                 return None
             await submit.click()
@@ -155,6 +191,6 @@ async def parking(options, operation, plate, zone, mutate=False, marker=None):
         await (await button(dialog, r'^(ja|bevestigen|stoppen|stop parkeeractie|bevestig)$')).click()
         await dialog.wait_for(state='hidden')
         await page.reload(wait_until='domcontentloaded')
-        await page.get_by_text(label(r'^Parkeeractie starten$')).first.wait_for()
+        await dashboard_ready(page)
         if await session_row(page, plate, zone, required=False):
             raise ValueError('Sessie nog actief')

@@ -1,3 +1,8 @@
+## 0.5.3
+
+- Herken de startknop met pictogram of toegankelijk label, controleer op een open formulier en meld welk scherm de portaalproef blokkeert.
+- Licht afgeronde hoeken voor het app-icoon.
+
 ## 0.5.2
 
 - Portaalproef meldt de mislukte stap op de telefoon en in het logboek. Extra laadtijd voor het inlogscherm en de pagina na inloggen.
