@@ -51,3 +51,23 @@ class Browser(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(await page.evaluate('localStorage.getItem("active")'))
             finally:
                 await browser.close()
+
+    async def test_login_stages(self):
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(executable_path=os.environ['CHROMIUM_BIN'], args=['--no-sandbox'])
+            try:
+                page = await browser.new_page()
+                html = """<input type=text><input type=password>
+                <button onclick="document.body.innerHTML='<button>Parkeeractie starten</button>'">Inloggen</button>"""
+                await page.route('https://mijn.stadsparkeren.nl/**',
+                                 lambda r: r.fulfill(body=html, content_type='text/html'))
+                await portal.login(page, dict(gebruikersnaam='test', wachtwoord='voorbeeld'))
+                self.assertEqual(await page.locator('button').inner_text(), 'Parkeeractie starten')
+            finally:
+                await browser.close()
+
+    async def test_timeout_redacted(self):
+        with self.assertRaises(portal.PortalError) as failure:
+            with portal.step('Kenteken selecteren'):
+                raise portal.BrowserTimeout('privé-inhoud')
+        self.assertEqual(str(failure.exception), 'Kenteken selecteren · wachttijd verstreken')

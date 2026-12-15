@@ -12,7 +12,7 @@ import aiohttp
 from garage import GarageMap, classify, garage_examples
 from dynamic_gps import DynamicGPS
 from engine import devices, location, moved, plate
-from portal import parking
+from portal import PortalError, parking
 from registration import app_url, start_ui, registration_pending
 from zones import resolve
 
@@ -507,12 +507,18 @@ class App:
                         await self.garage_demo()
                     elif kind == 'parkeerhulp_portaalproef' and event['context'].get('user_id'):
                         value, code = plate(str(data.get('kenteken',''))), str(data.get('zone',''))
-                        if value and re.fullmatch(r'\d{1,10}',code):
-                            try:
-                                await parking(self.cfg,'start',value,code,False)
-                                await self.notify('Portaalproef gelukt. Kenteken en zone geselecteerd. Er is niets gestart.')
-                            except Exception as e:
-                                await self.notify('Portaalproef mislukt (' + type(e).__name__ + '). Er is niets gestart.')
+                        if not value or not re.fullmatch(r'\d{1,10}', code):
+                            await self.notify('Portaalproef: controleer het kenteken en de numerieke zonecode.')
+                            continue
+                        try:
+                            await parking(self.cfg, 'start', value, code, False)
+                        except Exception as error:
+                            reason = str(error) if isinstance(error, PortalError) else type(error).__name__
+                            log.warning('Portaalproef mislukt: %s', reason)
+                            await self.notify(f'Portaalproef mislukt: {reason}. Er is niets gestart.')
+                        else:
+                            log.info('Portaalproef gelukt. Geen parkeeractie gestart.')
+                            await self.notify('Portaalproef gelukt. Kenteken en zone geselecteerd. Er is niets gestart.')
                     elif kind == 'parkeerhulp_hersteld':
                         s = self.db['active']
                         if s and event['context'].get('user_id') and data.get('kenteken') == s['plate'] and data.get('sessie_gesloten') is True:

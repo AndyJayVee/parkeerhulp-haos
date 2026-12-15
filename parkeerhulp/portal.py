@@ -1,9 +1,9 @@
 """Bedien alleen de zichtbare bediening van Mijn Stadsparkeren."""
 import asyncio
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from urllib.parse import urlparse
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, TimeoutError as BrowserTimeout
 
 HOST = 'mijn.stadsparkeren.nl'
 
@@ -24,24 +24,56 @@ async def button(root, pattern):
     return await unique(root.get_by_role('button', name=name).or_(root.get_by_role('link', name=name)))
 
 
+class PortalError(Exception):
+    """Alleen vaste stapnamen en foutsoorten mogen naar logboek en telefoon."""
+
+
+@contextmanager
+def step(name):
+    try:
+        yield
+    except (BrowserTimeout, TimeoutError):
+        raise PortalError(f'{name} · wachttijd verstreken') from None
+    except PortalError:
+        raise
+    except Exception as error:
+        raise PortalError(f'{name} · {type(error).__name__}') from None
+
+
+async def login(page, options):
+    with step('Mijn Stadsparkeren openen'):
+        response = await page.goto('https://' + HOST, wait_until='domcontentloaded', timeout=30000)
+        if response and not response.ok:
+            raise PortalError(f'Website openen · HTTP {response.status}')
+    with step('Inlogformulier laden'):
+        password = page.locator('input[type=password]:visible')
+        await password.wait_for(timeout=30000)
+        if urlparse(page.url).hostname != HOST:
+            raise PortalError('Onbekend inlogdomein')
+    with step('Inloggegevens invullen'):
+        user = await unique(page.locator('input:is([type=email],[type=tel],[type=text],:not([type])):visible'))
+        await user.fill(options['gebruikersnaam'])
+        await password.fill(options['wachtwoord'])
+    with step('Inloggen aanklikken'):
+        await (await button(page, r'^(inloggen|log in|aanmelden)$')).click()
+    with step('Inloggen · controleer je gegevens en eventuele extra verificatie'):
+        await password.wait_for(state='hidden', timeout=20000)
+    with step('Parkeeractie starten vinden na inloggen'):
+        await page.get_by_text(label(r'^Parkeeractie starten$')).filter(visible=True).first.wait_for(timeout=25000)
+
+
 @asynccontextmanager
 async def dashboard(options):
+    if not options.get('gebruikersnaam') or not options.get('wachtwoord'):
+        raise PortalError('Vul gebruikersnaam en wachtwoord in bij Parkeerhulp')
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
+        with step('Browser starten'):
+            browser = await pw.chromium.launch(executable_path='/usr/bin/chromium', args=['--no-sandbox'])
         try:
-            page = await browser.new_page(locale='nl-NL', timezone_id='Europe/Amsterdam')
-            page.set_default_timeout(10000)
-            await page.goto('https://' + HOST, wait_until='domcontentloaded')
-            password = page.locator('input[type=password]:visible')
-            await password.wait_for()
-            if urlparse(page.url).hostname != HOST:
-                raise ValueError('Onbekend inlogdomein')
-            user = await unique(page.locator('input:is([type=email],[type=tel],[type=text],:not([type])):visible'))
-            await user.fill(options['gebruikersnaam'])
-            await password.fill(options['wachtwoord'])
-            await (await button(page, r'^(inloggen|log in|aanmelden)$')).click()
-            await password.wait_for(state='hidden')
-            await page.get_by_text(label(r'^Parkeeractie starten$')).first.wait_for()
+            with step('Browservenster openen'):
+                page = await browser.new_page(locale='nl-NL', timezone_id='Europe/Amsterdam')
+                page.set_default_timeout(10000)
+            await login(page, options)
             yield page
         finally:
             await browser.close()
@@ -75,7 +107,9 @@ async def session_row(page, plate, zone, *, required=True):
 
 
 async def select_value(page, pattern, value, value_pattern):
-    field = await unique(page.get_by_label(label(pattern)).or_(page.get_by_placeholder(label(pattern))))
+    fields = page.get_by_label(label(pattern)).or_(page.get_by_placeholder(label(pattern))).filter(visible=True)
+    await fields.first.wait_for()
+    field = await unique(fields)
     if await field.evaluate("e => e.tagName === 'SELECT'"):
         options = [o for o in await field.locator('option').all() if value_pattern.search(await o.inner_text())]
         if len(options) != 1:
@@ -94,12 +128,16 @@ async def parking(options, operation, plate, zone, mutate=False, marker=None):
     async with dashboard(options) as page:
         if operation == 'start':
             if await page.get_by_text(label(r'^Stop\s*tijd$')).count():
-                raise ValueError('Er loopt al een sessie')
-            await (await button(page, r'^Parkeeractie starten$')).click()
+                raise PortalError('Er loopt al een sessie')
+            with step('Parkeerformulier openen'):
+                await (await button(page, r'^Parkeeractie starten$')).click()
             vehicle, code = tokens(plate, zone)
-            await select_value(page, r'locatie|zone', zone, code)
-            await select_value(page, r'kenteken', plate, vehicle)
-            submit = await button(page, r'^Parkeeractie starten$')
+            with step('Parkeerzone selecteren'):
+                await select_value(page, r'locatie|zone', zone, code)
+            with step('Kenteken selecteren'):
+                await select_value(page, r'kenteken', plate, vehicle)
+            with step('Definitieve startknop controleren'):
+                submit = await button(page, r'^Parkeeractie starten$')
             if not mutate:
                 return None
             await submit.click()
