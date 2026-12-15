@@ -1,7 +1,8 @@
+import asyncio
 import time
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import test_parking
 from dynamic_gps import DynamicGPS
@@ -68,3 +69,42 @@ class DynamicTests(unittest.IsolatedAsyncioTestCase):
         await self.a.bluetooth(test_parking.bt(self.device))
         self.assertIn(self.mac, self.a.rides)
         self.assertIsNone(self.a.dynamic.interval)
+
+    async def start_slow(self):
+        await self.a.bluetooth(test_parking.bt(self.device))
+        self.a.rides[self.mac]['driven'] = True
+        self.a.dynamic.previous = dict(test_parking.fix(52), ts=0)
+        await self.a.dynamic.sample(dict(test_parking.fix(52), ts=30))
+        self.assertEqual(self.a.dynamic.interval, 5)
+
+    async def test_timeout_without_updates_and_rearm_after_motion(self):
+        with patch('dynamic_gps.delay', new_callable=AsyncMock) as wait:
+            await self.start_slow()
+            await self.a.dynamic.fast_task
+            wait.assert_awaited_once_with(120)
+        gps = self.a.dynamic
+        self.assertEqual(gps.interval, 30)
+        await gps.sample(dict(test_parking.fix(52), ts=60))
+        self.assertEqual(gps.interval, 30)
+        await gps.sample(dict(test_parking.fix(52.004), ts=90))
+        await gps.sample(dict(test_parking.fix(52.004), ts=120))
+        self.assertEqual(gps.interval, 5)
+        gps.reset()
+
+    async def test_disconnect_cancels_timer(self):
+        await self.start_slow()
+        timer = self.a.dynamic.fast_task
+        self.a.rides.clear()
+        await self.a.dynamic.sync()
+        with self.assertRaises(asyncio.CancelledError):
+            await timer
+        self.assertEqual(self.commands()[-1]['data']['command'], 'turn_off')
+
+    async def test_failed_reset_retries_without_location(self):
+        await self.start_slow()
+        self.a.api.side_effect = [TimeoutError(), None]
+        with patch('dynamic_gps.delay', new_callable=AsyncMock) as wait:
+            wait.side_effect = [None, None]
+            with patch('dynamic_gps.time', monotonic=unittest.mock.Mock(side_effect=[0, 0, 0, 31])):
+                await self.a.dynamic.fast_task
+        self.assertEqual(self.a.dynamic.interval, 30)

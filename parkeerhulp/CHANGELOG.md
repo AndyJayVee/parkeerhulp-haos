@@ -1,3 +1,7 @@
+## 0.5.1
+
+- Na twee minuten op 5 seconden vraagt Parkeerhulp weer 30 seconden aan, ook zonder nieuwe gps-metingen. Pas na duidelijk doorrijden kan een volgende vertraging de snelle stand activeren.
+
 ## 0.5.0
 
 - Tik op de kentekenvraag om het invoerscherm in Home Assistant te openen. Na opslaan volgt een bevestiging.

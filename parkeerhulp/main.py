@@ -445,7 +445,7 @@ class App:
 
     async def connect(self):
         self.bt, self.fix, self.rides = None, None, {}
-        self.dynamic.interval = None
+        self.dynamic.reset()
         self.dynamic.retry_after = 0
         self.aa_online = False
         self.depart_choice = self.depart_plate = None

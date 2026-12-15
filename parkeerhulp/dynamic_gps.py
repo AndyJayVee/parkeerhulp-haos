@@ -1,11 +1,15 @@
 """Vraag Android om tijdelijke hoge nauwkeurigheid tijdens een mogelijke rit."""
 import asyncio
+from asyncio import sleep as delay
 import logging
 import time
 
 from engine import distance, location
 
 log = logging.getLogger('parkeren')
+
+
+FAST_LIMIT = 120
 
 
 class DynamicGPS:
@@ -15,6 +19,32 @@ class DynamicGPS:
         self.interval = None
         self.previous = None
         self.retry_after = 0
+        self.fast_task = None
+        self.fast_exhausted = False
+
+    def cancel_timer(self):
+        if self.fast_task and self.fast_task is not asyncio.current_task():
+            self.fast_task.cancel()
+        self.fast_task = None
+
+    def reset(self):
+        self.cancel_timer()
+        self.fast_exhausted = False
+        self.previous = None
+        self.interval = None
+
+    async def limit_fast_mode(self):
+        await delay(FAST_LIMIT)
+        while True:
+            async with self.app.event_lock:
+                if self.interval != 5 or not self.app.rides:
+                    return
+                self.fast_exhausted = True
+                await self.set_interval(30)
+                if self.interval != 5:
+                    return
+            # Ook zonder nieuwe gps-metingen opnieuw proberen na een netwerkfout.
+            await delay(max(1, self.retry_after - time.monotonic()))
 
     async def send(self, message, **data):
         payload = dict(message=message, data=dict(priority='high', ttl=0, **data))
@@ -41,6 +71,9 @@ class DynamicGPS:
             if not await self.send('command_high_accuracy_mode', command='turn_on'):
                 return
         self.interval = seconds
+        self.cancel_timer()
+        if seconds == 5:
+            self.fast_task = asyncio.create_task(self.limit_fast_mode())
         await self.app.diagnose('gpsmodus', f'Hoge gps-nauwkeurigheid aangevraagd · elke {seconds} s.')
 
     async def sync(self):
@@ -50,8 +83,7 @@ class DynamicGPS:
             if self.interval is None:
                 await self.set_interval(30)
             return
-        self.previous = None
-        self.interval = None
+        self.reset()
         if not self.app.db.get('gps_owned'):
             return
         if await self.send('command_high_accuracy_mode', command='turn_off'):
@@ -74,10 +106,12 @@ class DynamicGPS:
         elapsed = fix['ts'] - previous['ts']
         if not 4 <= elapsed <= 90:
             return
-        speed = distance(previous, fix) / elapsed
-        if speed < 4:
+        meters = distance(previous, fix)
+        speed = meters / elapsed
+        if speed < 4 and not self.fast_exhausted:
             await self.set_interval(5)
-        elif speed > 7 and distance(previous, fix) > previous['acc'] + fix['acc']:
+        elif speed > 7 and meters > previous['acc'] + fix['acc']:
+            self.fast_exhausted = False
             await self.set_interval(30)
 
     async def arrival(self, last):
