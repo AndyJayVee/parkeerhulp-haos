@@ -7,7 +7,7 @@ let revision = 0;
 function readSubsurface(text) {
   const doc = new DOMParser().parseFromString(text, "application/xml");
   if (doc.querySelector("parsererror") || doc.documentElement.tagName !== "divelog") {
-    throw Error("Dit bestand is geen Subsurface XML-logboek.");
+    throw Error("Choose a Subsurface XML logbook.");
   }
   const sites = new Map(Array.from(doc.querySelectorAll("divesites > site"), s =>
     [s.getAttribute("uuid"), s.getAttribute("name")]));
@@ -34,7 +34,7 @@ function readPadi(text) {
         parsedDate.toISOString().slice(0,10) !== date ||
         (time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) ||
         (minutes && !/^\d+$/.test(minutes)) || (depth && !/^\d+(\.\d+)?$/.test(depth))) {
-      throw Error("Controleer regel "+(index+1)+" van de PADI-lijst. Gebruik JJJJ-MM-DD en UU:MM.");
+      throw Error("Check row "+(index+1)+" in the PADI list. Use YYYY-MM-DD and HH:MM.");
     }
     dives.push({date,time,site,minutes,depth});
   }
@@ -64,7 +64,7 @@ function render() {
   let padi;
   try { padi = readPadi(rows.value); }
   catch(e) { byId("status").textContent=e.message; return; }
-  byId("status").textContent = subsurface.length+" in Subsurface · "+padi.length+" ingevoerd uit PADI";
+  byId("status").textContent = subsurface.length+" in Subsurface · "+padi.length+" entered from PADI";
   const indexed = dives => {
     const dates = new Map();
     for (const dive of dives) {
@@ -96,14 +96,14 @@ function render() {
     check.checked=Boolean(d.time && !review);
     if(check.checked) selected.add(d);
     check.onchange=()=>{ if(check.checked) selected.add(d); else selected.delete(d); };
-    label.append(check,describe(d)+(check.disabled ? " — vul de starttijd in voor export" : review ? " — eerst vergelijken" : ""));
+    label.append(check,describe(d)+(check.disabled ? " — enter the start time to export" : review ? " — review before exporting" : ""));
     li.append(label);
     candidates.append(li);
   }
   const button = document.createElement("button");
-  button.textContent="Exporteer aangevinkte duiken voor Subsurface";
+  button.textContent="Export selected dives for Subsurface";
   button.onclick=()=>{
-    if(!selected.size){byId("status").textContent="Vink eerst een duik aan.";return;}
+    if(!selected.size){byId("status").textContent="Select a dive first.";return;}
     const doc = new DOMParser().parseFromString('<divelog program="subsurface" version="2"><dives/></divelog>',"application/xml");
     for (const d of selected) {
       const el = doc.createElement("dive");
@@ -113,23 +113,23 @@ function render() {
       if(d.depth){const depth=doc.createElement("depth");depth.setAttribute("max",d.depth+" m");el.append(depth);}
       doc.querySelector("dives").append(el);
     }
-    download("duiken-voor-subsurface.xml",new XMLSerializer().serializeToString(doc),"application/xml");
+    download("dives-for-subsurface.xml",new XMLSerializer().serializeToString(doc),"application/xml");
   };
   if(candidates.children.length) results.append(button);
-  else candidates.textContent="Geen ontbrekende PADI-duiken gevonden.";
+  else candidates.textContent="No missing PADI dives found.";
   const list = makeList(results,"Subsurface → PADI");
   for (const d of subsurface) {
     if(matched.has(d)) continue;
     const li=document.createElement("li");
-    li.textContent=describe(d)+(padiDays.has(d.date) ? " — vergelijk met de PADI-duiken op deze datum" : " — ontbreekt in de ingevoerde PADI-lijst");
+    li.textContent=describe(d)+(padiDays.has(d.date) ? " — compare with the PADI dives on this date" : " — missing from the PADI list you entered");
     list.append(li);
   }
-  if(!list.children.length) list.textContent="Alle Subsurface-duiken zijn teruggevonden.";
+  if(!list.children.length) list.textContent="All Subsurface dives matched.";
 }
 byId("xml").onchange=async e=>{
   const id=++revision;
   subsurface=null; byId("results").replaceChildren();
-  byId("status").textContent="Open je Subsurface-logboek om te beginnen.";
+  byId("status").textContent="Open your Subsurface logbook to get started.";
   const file=e.target.files[0];
   if(!file) return;
   try {
@@ -146,12 +146,12 @@ byId("entry").onsubmit=e=>{
   e.target.reset(); render();
 };
 rows.oninput=render;
-byId("backup").onclick=()=>download("padi-duiken.tsv",rows.value,"text/tab-separated-values");
+byId("backup").onclick=()=>download("padi-dives.tsv",rows.value,"text/tab-separated-values");
 byId("restore").onchange=async e=>{
   const file=e.target.files[0]; if(!file)return;
   try {
     const text=await file.text(); readPadi(text);
-    if(rows.value.trim() && !confirm("De huidige PADI-lijst vervangen door dit bestand?"))return;
+    if(rows.value.trim() && !confirm("Replace the current PADI list with this file?"))return;
     rows.value=text; render();
   } catch(err){byId("status").textContent=err.message;}
   finally {e.target.value="";}

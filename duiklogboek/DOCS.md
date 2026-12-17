@@ -1,6 +1,10 @@
-# Duiklogboek
-Start de app en kies **Open webinterface**. Je kunt de app in de zijbalk tonen. Open een ongecomprimeerde Subsurface XML-export. Vul je eigen PADI-duiken in of plak vijf tabgescheiden kolommen uit een spreadsheet. Gebruik lokale starttijden in beide lijsten.
+# Dive Log
+Install the app from the Home Assistant app store, select **Start**, then **Open web UI**. Enable **Show in sidebar** for quick access.
 
-De vergelijking herkent unieke combinaties van datum en tijd en controleert beschikbare duikstek, duur en diepte. Een afwijkende duik op dezelfde dag vraagt om controle. Alleen aangevinkte duiken met een starttijd komen in het nieuwe XML-bestand. Importeer dit bestand in Subsurface en open een nieuwe export voor de volgende vergelijking. Het oorspronkelijke logboek bevat je volledige computerprofielen.
+1. Open an uncompressed Subsurface XML or SSRF export.
+2. Enter your PADI dives, or paste tab-separated rows from a spreadsheet. Use the same local time for both logs. The columns are date (YYYY-MM-DD), start time (HH:MM), dive site, duration in minutes and maximum depth in metres.
+3. Review differences. Dive Log compares the date and start time, then checks the available site, duration and depth information. Review possible matches before selecting them.
+4. Export the selected dives and import the XML file into Subsurface. Open a fresh Subsurface export to check the result.
+5. Use the **Subsurface → PADI** list to enter missing dives in your PADI account manually.
 
-Gebruik het overzicht Subsurface → PADI om ontbrekende duiken in je eigen PADI-account in te voeren. Deze versie heeft geen rechtstreekse PADI-accountkoppeling. Bewaar je PADI-lijst voordat je het venster sluit. Gegevens blijven in je browservenster en in de bestanden die je zelf opslaat.
+Select **Save PADI list** before closing the window. To continue later, open your Subsurface file and the saved PADI list. Your dive records stay in your browser and the files you save.

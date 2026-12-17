@@ -1,7 +1,7 @@
-name: Duiklogboek
+name: Dive Log
 slug: duiklogboek
-version: "0.1.0"
-description: Vergelijk je eigen PADI-duiken met een Subsurface-logboek.
+version: "0.1.1"
+description: Compare your PADI dives with your Subsurface logbook.
 arch: [amd64, aarch64]
 startup: application
 boot: auto
