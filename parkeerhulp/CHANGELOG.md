@@ -1,3 +1,7 @@
+## 0.7.0
+
+- Optioneel privélog op GitHub met vaste gebeurteniscodes. Lokale ritdiagnose ook in live modus zonder extra proefmeldingen.
+
 ## 0.6.0
 
 - Optioneel gastparkeren bij een ontbrekend kenteken. Vul gastnaam in om dit te activeren. De portaalproef vermeldt of de gastoptie is gebruikt.

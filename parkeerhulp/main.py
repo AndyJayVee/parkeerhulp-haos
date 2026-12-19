@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 import aiohttp
 
+from diagnostics import Diagnostics
 from garage import GarageMap, classify, garage_examples
 from dynamic_gps import DynamicGPS
 from engine import devices, location, moved, plate
@@ -26,6 +27,7 @@ log = logging.getLogger('parkeren')
 class App:
     def __init__(self, http, options, path=STORE):
         self.http, self.cfg, self.path = http, options, path
+        self.diag = Diagnostics(options)
         self.auth = {'Authorization': 'Bearer ' + os.environ.get('SUPERVISOR_TOKEN', '')}
         self.db = json.loads(path.read_text()) if path.exists() else dict(cars={}, active=None, pending=None)
         suggested = options['bluetooth_sensor'].removeprefix('sensor.').removesuffix('_bluetooth_connection')
@@ -64,11 +66,20 @@ class App:
                 data['clickAction'] = self.ui_url
                 message += ' Tik op deze melding om het kenteken in te vullen.'
         await self.api('/services/notify/' + self.cfg['notify_service'], dict(title='Parkeerhulp', message=message, data=data))
+        if actions:
+            self.diag.add('vraag_verzonden')
 
     async def diagnose(self, stage, message):
+        event = stage
+        for fragment, code in [('te weinig recente', 'gps_onvoldoende'), ('onvoldoende verplaatsing', 'afstand_onvoldoende'),
+                               ('een uitzondering', 'uitzondering'), ('Parkeerlocatie controleren', 'aankomst')]:
+            if fragment in message:
+                event = code
+                break
+        self.diag.add(event)
+        log.info('Ritdiagnose · %s', message)
         if self.cfg['live']:
             return
-        log.info('Ritdiagnose · %s', message)
         try:
             await asyncio.wait_for(self.notify('Proef · ' + message, tag='rit-' + stage), timeout=3)
         except Exception as error:
@@ -152,9 +163,11 @@ class App:
             verdict = await self.garages.lookup(self.http, trace)
             question = 'Sta je in de parkeergarage of op straat?'
         except Exception as e:
+            self.diag.add('garagekaart_onbereikbaar')
             log.info('Garagekaart niet beschikbaar: %s', type(e).__name__)
             verdict = 'vraag'
             question = 'Garagekaart niet beschikbaar. Sta je in een garage of op straat?'
+        self.diag.add(verdict)
         if verdict == 'straat':
             await self.zone(p)
         elif verdict == 'garage':
@@ -175,6 +188,7 @@ class App:
         try:
             code = await resolve(self.http, p['fix'])
         except Exception as e:
+            self.diag.add('zone_onzeker')
             log.info('Zonecheck: %s', type(e).__name__)
             await self.ask(p, 'Zone of betaaltijd onzeker. Vul de betaalcode van het bord in als hier nu betaald parkeren geldt.',
                            [('Zone invoeren', 'zone'), ('Overslaan', 'skip')])
@@ -196,6 +210,7 @@ class App:
             self.save()
             return
         live = self.cfg['live']
+        self.diag.add('startpoging')
         session = dict(mac=p['mac'], plate=p.get('plate') or self.db['cars'][p['mac']], zone=code, fix=p['fix'],
                        live=live, status='start_onzeker', started=time.time(), marker=None)
         self.db.update(active=session, pending=None)
@@ -207,9 +222,11 @@ class App:
                     session['marker'] = result
                 elif result == 'gast':
                     session['guest_preview'] = True
+            self.diag.add('start_ok')
             session['status'] = 'actief'
             self.save()
         except Exception as e:
+            self.diag.add('start_onzeker')
             log.warning('Start niet bevestigd (%s)', type(e).__name__)
             if not live:
                 self.db['active'] = None
@@ -222,17 +239,20 @@ class App:
         await self.notify(status + f" · {session['plate']} · zone {code}")
 
     async def stop(self, s):
+        self.diag.add('stoppoging')
         s['status'] = 'stop_onzeker'
         self.save()
         try:
             if s['live']:
                 await parking(self.cfg, 'stop', s['plate'], s['zone'], True, s['marker'])
         except Exception as e:
+            self.diag.add('stop_onzeker')
             log.warning('Stop niet bevestigd (%s)', type(e).__name__)
             await self.notify('Stop niet bevestigd. Controleer en beëindig zo nodig de sessie op de website.')
             return
         self.db['active'] = None
         self.save()
+        self.diag.add('stop_ok')
         await self.notify('Parkeren gestopt.' if s['live'] else 'Proefstop. De gesimuleerde sessie is afgerond.')
 
     async def reply(self, event):
@@ -432,6 +452,7 @@ class App:
             trace = [point for point in trace if fix['ts'] - point['ts'] <= 180] + [fix]
         await self.dynamic.sync()
         if not fix or abs(time.time()-fix['ts']) > 90:
+            self.diag.add('gps_ontbreekt')
             log.info('Geen recente parkeerlocatie bij aankomst.')
             await self.notify('Geen recente parkeerlocatie. Controleer parkeren zelf.')
             return
@@ -463,7 +484,8 @@ class App:
                 raise RuntimeError('Geen HA-toegang')
             for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen','parkeerhulp_garageproef'),1):
                 await ws.send_json(dict(id=i,type='subscribe_events',event_type=name))
-            log.info('Home Assistant verbonden. Ritdiagnose %s.', 'uit' if self.cfg['live'] else 'aan')
+            self.diag.add('verbonden')
+            log.info('Home Assistant verbonden. Proefmeldingen %s.', 'uit' if self.cfg['live'] else 'aan')
             # Oude ritten worden niet achteraf als nieuwe parkeeracties geboekt.
             await self.gps(await self.api('/states/'+self.cfg['tracker']))
             await self.bluetooth(await self.api('/states/'+self.cfg['bluetooth_sensor']))
@@ -521,9 +543,11 @@ class App:
                             preview = await parking(self.cfg, 'start', value, code, False)
                         except Exception as error:
                             reason = str(error) if isinstance(error, PortalError) else type(error).__name__
+                            self.diag.add('portaalproef_fout')
                             log.warning('Portaalproef mislukt: %s', reason)
                             await self.notify(f'Portaalproef mislukt: {reason}. Er is niets gestart.')
                         else:
+                            self.diag.add('portaalproef_ok')
                             log.info('Portaalproef gelukt. Geen parkeeractie gestart.')
                             result = 'Gastgegevens en zone gecontroleerd' if preview == 'gast' else 'Kenteken en zone geselecteerd'
                             await self.notify(f'Portaalproef gelukt. {result}. Er is niets gestart.')
@@ -542,11 +566,14 @@ async def main():
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as http:
         app = App(http, options)
         runner = await start_ui(app)
+        export = asyncio.create_task(app.diag.run())
         task = asyncio.current_task()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
         try:
             await run(app)
         finally:
+            export.cancel()
+            await asyncio.gather(export, return_exceptions=True)
             await runner.cleanup()
             app.rides.clear()
             await app.dynamic.sync()
@@ -560,6 +587,7 @@ async def run(app):
                 await app.notify('Er is een onbevestigde sessie. Controleer het portaal en volg Herstel.')
             await app.connect()
         except Exception as e:
+            app.diag.add('handshake_mislukt' if isinstance(e, aiohttp.WSServerHandshakeError) else 'verbinding_onderbroken')
             log.error('HA-verbinding of verwerking onderbroken: %s', type(e).__name__)
         await asyncio.sleep(10)
 

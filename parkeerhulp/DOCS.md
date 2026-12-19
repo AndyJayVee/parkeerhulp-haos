@@ -99,3 +99,11 @@ Het scherm toont de huidige open kentekenvraag. Een eerdere melding kan dus naar
 ## Gast aanmelden (0.6.0)
 
 Vul bij **gastnaam** de naam in die je bij Stadsparkeren wilt opgeven voor gastparkeren. Laat dit veld leeg om de gastoptie uit te zetten. Parkeerhulp zoekt eerst het gekoppelde kenteken. Ontbreekt het en is Gast aanmelden beschikbaar, dan vult Parkeerhulp de ingestelde naam, het gekoppelde kenteken en de beschrijving Parkeerhulp in. De naam geldt voor alle gastacties. De portaalproef stopt voor de definitieve start en meldt of de gastgegevens zijn gecontroleerd. Test met een eigen, niet in het portaal geregistreerd kenteken en laat live uit. Bij live gebruik loopt de gastactie via je eigen account.
+
+## Optioneel privélog op GitHub (vanaf 0.7.0)
+
+Gebruik een aparte, lege privérepository. Maak op https://github.com/settings/personal-access-tokens/new een fine-grained token voor alleen die repository met Contents op Read and write. Vul github_repo in als eigenaar/repository en zet het token alleen in github_token in Home Assistant. Sla op en herstart. Houd ook je back-ups privé. Wis het token om de export uit te zetten en trek het in op GitHub.
+
+Na circa 30 seconden verschijnt bij succes ‘Privélog bijgewerkt’ in het lokale logboek. Het bestand parkeerhulp/diagnose.log bevat maximaal 200 gebeurtenissen sinds de laatste appstart met UTC-tijden en vaste codes. Bij wijzigingen volgt een nieuwe commit. Eerdere versies blijven in de Git-geschiedenis en tijdstippen kunnen je ritpatroon verraden. Houd de repository privé. Bij storingen probeert de app opnieuw met oplopende wachttijd. Nog niet verzonden gebeurtenissen vervallen bij een herstart.
+
+De codes live en proef geven de modus aan. verbinding en los betreffen de ritverbinding, verbonden betreft Home Assistant. start_ok en stop_ok horen bij de uitgevoerde actie, ook bij simulaties. Controleer bij twijfel altijd Mijn Stadsparkeren.
