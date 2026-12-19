@@ -36,6 +36,7 @@ class Motion(unittest.IsolatedAsyncioTestCase):
     async def test_no_car_never_automatic(self):
         with patch('main.parking',AsyncMock(return_value='12:34')) as portal:
             await self.walk()
+            await self.reply('select_car')
             await self.reply('type','12AB34')
             self.assertFalse(self.a.db['cars'])
             portal.assert_not_awaited()

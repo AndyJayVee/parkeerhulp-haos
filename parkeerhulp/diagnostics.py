@@ -12,6 +12,9 @@ verbinding gps gpsplek gpsmodus los reden gpsfout rit wacht sensor locatie gps_o
 afstand_onvoldoende uitzondering aankomst gps_ontbreekt garage straat vraag
 garagekaart_onbereikbaar zone_onzeker startpoging start_ok start_onzeker
 stoppoging stop_ok stop_onzeker vraag_verzonden portaalproef_ok portaalproef_fout""".split())
+EVENTS.update("voorspelling_" + x for x in ("auto","ov","onbekend"))
+EVENTS.update("feedback_" + x + "_" + y for x in ("auto","ov","onbekend") for y in ("auto","ov","anders"))
+EVENTS.add("ov_vijf")
 log = logging.getLogger('diagnose')
 
 

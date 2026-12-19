@@ -10,6 +10,7 @@ from pathlib import Path
 import aiohttp
 
 from diagnostics import Diagnostics
+from transit import Transit, prediction
 from garage import GarageMap, classify, garage_examples
 from dynamic_gps import DynamicGPS
 from engine import devices, location, moved, plate
@@ -35,6 +36,7 @@ class App:
         self.aa_sensor = options.get('android_auto_sensor') or f'binary_sensor.{suggested}_android_auto'
         self.activity_sensor = options.get('activiteit_sensor') or f'sensor.{suggested}_detected_activity'
         self.reminder = None
+        self.transit = Transit()
         self.aa_online = False
         self.aa_known = set()
         self.depart_choice = None
@@ -65,6 +67,8 @@ class App:
         data = dict(tag=tag, priority='high', ttl=0)
         if actions:
             data['actions'] = actions
+            if tag == 'parkeerhulp-ov':
+                data['timeout'] = 600
             if tag == 'parkeerhulp-vraag' and not (self.db.get('pending') or {}).get('excluded'):
                 data.update(channel='alarm_stream', importance='high', vibrationPattern='100,400,150,400',
                             visibility='private', timeout=600)
@@ -145,6 +149,55 @@ class App:
             except Exception:
                 log.warning('Herinnering niet bezorgd.')
 
+    def ov_feedback(self, p, actual):
+        if p.get('counted') or not self.cfg.get('ov_herkenning', True):
+            return False
+        p['counted'] = True
+        key = p.get('prediction', 'auto') + '_' + actual
+        stats = self.db.setdefault('ov_stats', {})
+        stats[key] = stats.get(key, 0) + 1
+        self.diag.add('feedback_' + key)
+        if self.db.get('survey', {}).get('trip') == p.get('trip'):
+            self.db.pop('survey', None)
+        if key == 'ov_ov' and stats[key] == 5:
+            self.diag.add('ov_vijf')
+            return True
+        return False
+
+    async def survey(self, trip):
+        count = self.db.get('ov_stats', {}).get('ov_ov', 0)
+        if count >= 5:
+            return
+        self.db['survey'] = dict(trip=trip, prediction='ov', created=time.time())
+        self.save()
+        choices = [dict(title=name, action=f'OV_{trip}_{code}') for name, code in
+                   [('Ja, ov','ov'), ('Nee, auto','auto'), ('Anders','anders')]]
+        try:
+            await self.notify(f'Was dit een ov-rit? {count}/5 bevestigd. Parkeren regel je apart.',
+                              choices, 'parkeerhulp-ov')
+        except Exception:
+            log.warning('Ov-vraag niet verzonden.')
+
+    async def survey_reply(self, action):
+        survey = self.db.get('survey')
+        if not survey or time.time()-survey['created'] > 600:
+            return
+        match = re.fullmatch('OV_' + survey['trip'] + '_(ov|auto|anders)', action)
+        if not match:
+            return
+        actual = match[1]
+        p = self.db['pending']
+        done = self.ov_feedback(survey, actual)
+        if p and p.get('trip') == survey['trip']:
+            p['counted'] = True
+            if actual == 'ov':
+                self.db['pending'] = None
+        self.save()
+        if done:
+            await self.notify('Vijf ov-ritten bevestigd. De extra controlevraag stopt. Parkeerwaarschuwingen blijven aan.')
+        elif actual == 'auto':
+            await self.notify('Correctie opgeslagen. Controleer de parkeervraag of start zo nodig zelf. Er is niets gestart.')
+
     async def vehicle(self, p):
         known = sorted({v for v in self.db['cars'].values() if v})
         labels = [('Kenteken invoeren', 'type'), ('Negeren', 'ignore')]
@@ -158,6 +211,8 @@ class App:
                 labels.insert(0, (known[0], 'plate:' + known[0]))
             elif known:
                 labels.insert(0, ('Kies auto', 'choose'))
+            if self.cfg.get('ov_herkenning', True) and not p.get('counted') and not p.get('selecting'):
+                labels = [('Kies auto','select_car'), ('Niet parkeren','ignore'), ('Was ov-rit','ov')]
             await self.ask(p, f"Mogelijk geparkeerd in zone {p['code']}. Welke auto?", labels)
             return
         await self.ask(p, f"Welk kenteken hoort bij {p['name']}?", labels)
@@ -236,8 +291,10 @@ class App:
                 return
             p['code'] = str(code)
             self.diag.add('startvraag')
-            await self.ask(p, f'Betaald parkeren starten voor {number} in zone {code}?',
-                           [('Start parkeren', 'confirm'), ('Niet parkeren', 'skip')])
+            labels = [('Start parkeren', 'confirm'), ('Niet parkeren', 'skip')]
+            if self.cfg.get('ov_herkenning', True) and not p.get('counted'):
+                labels.append(('Was ov-rit','ov'))
+            await self.ask(p, f'Betaald parkeren starten voor {number} in zone {code}?', labels)
             return
         if self.db['active'] or not await self.eligible(p):
             self.db['pending'] = None
@@ -305,6 +362,9 @@ class App:
         await self.notify('Parkeren gestopt.' if s['live'] else 'Proefstop. De gesimuleerde sessie is afgerond.')
 
     async def reply(self, event):
+        if event.get('action','').startswith('OV_'):
+            await self.survey_reply(event['action'])
+            return
         active = self.db['active']
         if (active and active.get('status') == 'actief' and active.get('stop_action')
                 and event.get('action') == active['stop_action']):
@@ -329,7 +389,20 @@ class App:
         # Elke vraag heeft een eigen eenmalig antwoord, ook de vervolgkeuze.
         p['id'] = secrets.token_hex(8)
         text = str(event.get('reply_text','')).strip()
+        if answer == 'select_car':
+            p['selecting'] = True
+            await self.vehicle(p)
+            return
+        if answer == 'ov':
+            done = time.time()-p['created'] <= 600 and self.ov_feedback(p, 'ov')
+            self.db['pending'] = None
+            self.save()
+            if done:
+                await self.notify('Vijf ov-ritten bevestigd. De extra controlevraag stopt.')
+            return
         if answer == 'confirm':
+            if time.time()-p['created'] <= 600:
+                self.ov_feedback(p, 'auto')
             self.diag.add('start_bevestigd')
             await self.start(p, p['code'], confirmed=True)
             return
@@ -416,11 +489,16 @@ class App:
         if MOTION not in self.rides or value == 'still':
             return
         ride = self.rides.pop(MOTION)
+        trip = secrets.token_hex(8)
+        guess = None
         try:
             if value not in ('walking', 'on_foot') or not ride['driven'] or self.db['active'] or self.aa_online:
                 return
             if self.db['pending'] and time.time()-self.db['pending']['created'] <= 600:
                 return
+            if self.cfg.get('ov_herkenning', True):
+                guess = prediction(ride, time.time())
+                self.diag.add('voorspelling_' + guess)
             fix = await self.dynamic.arrival(ride['last'])
             if not fix or abs(time.time()-fix['ts']) > 90:
                 self.diag.add('gps_ontbreekt')
@@ -440,7 +518,7 @@ class App:
             if verdict == 'garage':
                 self.diag.add('garage')
                 return
-            p = dict(id=secrets.token_hex(8), created=time.time(), mac=AA, motion=True, name='deze rit',
+            p = dict(id=secrets.token_hex(8), created=time.time(), mac=AA, motion=True, trip=trip, prediction=guess or 'onbekend', name='deze rit',
                      code=str(code), fix=fix, choices=[], excluded=False)
             self.db['pending'] = p
             self.diag.add('bewegingsvraag')
@@ -450,6 +528,8 @@ class App:
                 await self.vehicle(p)
         finally:
             await self.dynamic.sync()
+            if guess == 'ov':
+                await self.survey(trip)
 
     async def gps(self, state):
         fix = location(state)
@@ -475,6 +555,8 @@ class App:
             ride['last'] = fix
         if not already_driving and any(r['driven'] for r in self.rides.values()):
             await self.diagnose('rit', 'Autorit herkend.')
+        if self.cfg.get('ov_herkenning', True):
+            self.transit.sample(self.http, self.rides.get(MOTION))
         await self.dynamic.sample(fix)
         await self.check_departure(fix)
 
@@ -618,7 +700,7 @@ class App:
             await ws.send_json(dict(type='auth', access_token=os.environ['SUPERVISOR_TOKEN']))
             if (await ws.receive_json())['type'] != 'auth_ok':
                 raise RuntimeError('Geen HA-toegang')
-            for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen','parkeerhulp_garageproef'),1):
+            for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen','parkeerhulp_garageproef','parkeerhulp_ov_status','parkeerhulp_ov_reset'),1):
                 await ws.send_json(dict(id=i,type='subscribe_events',event_type=name))
             self.diag.add('verbonden')
             log.info('Home Assistant verbonden. Proefmeldingen %s.', 'uit' if self.cfg['live'] else 'aan')
@@ -676,6 +758,15 @@ class App:
                                 continue
                             self.save()
                             await self.notify('Autokoppeling bijgewerkt.')
+                    elif kind in ('parkeerhulp_ov_status','parkeerhulp_ov_reset') and event['context'].get('user_id'):
+                        if kind == 'parkeerhulp_ov_reset' and data.get('bevestig') is True:
+                            self.db.pop('survey', None)
+                            self.db['ov_stats'] = {}
+                            self.save()
+                        stats = self.db.get('ov_stats', {})
+                        lines = [f"Bevestigd ov: {stats.get('ov_ov',0)}/5"]
+                        lines.extend(f'{k.replace("_"," → ")}: {v}' for k,v in sorted(stats.items()))
+                        await self.notify('Ov-test · voorspelling → antwoord\n' + '\n'.join(lines))
                     elif kind == 'parkeerhulp_garageproef' and event['context'].get('user_id'):
                         await self.garage_demo()
                     elif kind == 'parkeerhulp_portaalproef' and event['context'].get('user_id'):

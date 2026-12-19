@@ -2,6 +2,18 @@
 
 Deze lokale app voor een amd64-mini-pc luistert naar de Home Assistant Companion App op één Android-telefoon. De browser draait in de lokale app. Begin in proefmodus. Het portaalgedeelte is getest met een nagebouwde browserpagina. De echte schermen achter de login en de werking op jouw telefoon vereisen een praktijktest.
 
+## Ov-ritten controleren (0.9.0)
+
+**ov_herkenning** staat standaard aan. Controleer of Detected activity en dynamische gps aanstaan. Tijdens een herkende bewegingsrit zonder Bluetooth-rit of Android Auto haalt de app bij gps-updates maximaal eenmaal per 55 seconden de landelijke voertuigposities op via https://gtfs.ovapi.nl/nl/vehiclePositions.pb. De vergelijking gebeurt lokaal. De telefoonlocatie wordt niet naar OVapi gestuurd. Dit kost netwerkverkeer op de HA-machine. De dekking verschilt per vervoerder.
+
+Een ov-vermoeden vereist ten minste drie verschillende tijdstippen bij dezelfde ov-rit, minimaal 90 seconden en 400 meter uit elkaar. Bij te weinig, verouderde of twijfelachtige gegevens blijft de uitkomst onbekend. Drie bruikbare controles zonder overeenkomst geven een autovermoeden. Bluetooth- en Android Auto-ritten gelden bij een startvraag als autovermoeden. De voorspelling onderdrukt geen parkeerwaarschuwingen.
+
+Bij vermoedelijk ov krijg je naast eventuele parkeervragen een aparte melding. Kies Ja, ov om de bijbehorende open parkeervraag te sluiten. Nee, auto laat de parkeervraag beschikbaar. Anders registreert een aparte categorie. De controle start of stopt nooit zelf een betaalde sessie. Na vijf correct bevestigde ov-ritten stopt de extra controle. De meting past de herkenningsregels niet automatisch aan.
+
+Bij de startvraag of de eerste autokeuze zonder verbinding kun je Was ov-rit kiezen. Dit annuleert de open vraag en registreert de correctie. Alleen een expliciete startbevestiging telt als auto. Per rit geldt het eerste expliciete antwoord binnen tien minuten. Niet parkeren en een verlopen vraag tellen op zichzelf niet mee. De app bewaart de telling lokaal over herstarts heen. Het privélog vermeldt voorspellingen en antwoorden als vaste codes.
+
+Voer in Hulpmiddelen bij Gebeurtenissen **parkeerhulp_ov_status** uit zonder gegevens om je telling op je telefoon te ontvangen. Om de telling en leerfase opnieuw te beginnen gebruik je **parkeerhulp_ov_reset** met `bevestig: true`. Dit wist geen eerdere logregels.
+
 ## Eerst live testen met bevestiging
 
 Vanaf 0.8.0 staat **automatisch_starten** standaard uit, ook bij een update. Laat **live** uit voor simulaties. Met **live** aan vraagt Parkeerhulp na de zonecontrole om een keuze tussen Start parkeren en Niet parkeren. Controleer het kenteken en de code op het parkeerbord. Zonder antwoord volgt geen start. Na 60 seconden volgt één herinnering per open parkeervraag. De vraag verloopt tien minuten na aankomst. Controleer of de actie daadwerkelijk loopt in Mijn Stadsparkeren.

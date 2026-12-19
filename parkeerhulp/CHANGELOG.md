@@ -1,3 +1,8 @@
+## 0.9.0
+
+- Ov-herkenning in schaduwmodus met lokale vergelijking van OVapi-voertuigposities.
+- Knop Was ov-rit, aparte controlevraag tot vijf bevestigde ov-ritten en een opvraagbare telling van correcties.
+
 ## 0.8.0
 
 - Bij live gebruik is bevestigen nu standaard. Schakel automatisch_starten in voor bekende auto’s na een geslaagde proef.
