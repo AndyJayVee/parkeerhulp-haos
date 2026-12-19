@@ -2,6 +2,19 @@
 
 Deze lokale app voor een amd64-mini-pc luistert naar de Home Assistant Companion App op één Android-telefoon. De browser draait in de lokale app. Begin in proefmodus. Het portaalgedeelte is getest met een nagebouwde browserpagina. De echte schermen achter de login en de werking op jouw telefoon vereisen een praktijktest.
 
+## Eerst live testen met bevestiging
+
+Vanaf 0.8.0 staat **automatisch_starten** standaard uit, ook bij een update. Laat **live** uit voor simulaties. Met **live** aan vraagt Parkeerhulp na de zonecontrole om een keuze tussen Start parkeren en Niet parkeren. Controleer het kenteken en de code op het parkeerbord. Zonder antwoord volgt geen start. Na 60 seconden volgt één herinnering per open parkeervraag. De vraag verloopt tien minuten na aankomst. Controleer of de actie daadwerkelijk loopt in Mijn Stadsparkeren.
+
+Zet **automatisch_starten** alleen aan als je na je tests bekende auto's zonder startvraag wilt laten parkeren. Een nieuw of tijdelijk kenteken en een handmatig ingevoerde zone vragen ook dan bevestiging. Een onzekere garage vraagt eerst of je op straat staat. De bestaande vertrekcontrole voor gekoppelde auto's blijft actief.
+
+## Zonder Bluetooth of Android Auto
+
+Activeer in de Android Companion-app bij Sensoren beheren de activiteitssensor (Detected activity), geef toestemming voor fysieke activiteit en zet dynamische_gps aan. De app leidt de entiteitsnaam af uit bluetooth_sensor. Vul bij activiteit_sensor de exacte sensor-entiteit in als deze afwijkt. Na herstart vermeldt het privélog activiteit_aanwezig of activiteit_onbeschikbaar.
+
+Een overgang naar in_vehicle zonder andere rit start de gps-controle. Na voldoende verplaatsing en walking of on_foot controleert Parkeerhulp de plek. Bij een herkende garage, uitzondering of onzekere betaalzone volgt geen startvraag via dit vangnet. Bij twijfel over een garage volgt een extra vraag. Een busrit kan ook als voertuig tellen. Alleen stilstaan is onvoldoende. Na drie minuten still of vier uur vervalt deze detectie. Een rit die al bezig was bij het opstarten kan worden gemist.
+
+Kies je auto en bevestig apart. Het kenteken geldt alleen voor deze rit. Gebruik Stop parkeren in de sessiemelding bij vertrek en controleer de eindtijd in het portaal. Als de melding weg is, stop dan zelf in Mijn Stadsparkeren en volg zo nodig Herstel. Android bepaalt het volume en de weergave van alarm_stream. Controleer het alarmvolume en de pop-upinstellingen op je telefoon.
 ## Installatie
 
 1. Voeg deze repository toe aan de Home Assistant-appwinkel via de installatielink op de projectpagina. Gebruik op je Samsung je bestaande Tailscale-verbinding.

@@ -18,6 +18,7 @@ from registration import app_url, start_ui, registration_pending
 from zones import resolve
 
 AA = 'android_auto'
+MOTION = 'activity'
 BASE = 'http://supervisor/core/api'
 STORE = Path('/data/parkeren.json')
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
@@ -32,6 +33,8 @@ class App:
         self.db = json.loads(path.read_text()) if path.exists() else dict(cars={}, active=None, pending=None)
         suggested = options['bluetooth_sensor'].removeprefix('sensor.').removesuffix('_bluetooth_connection')
         self.aa_sensor = options.get('android_auto_sensor') or f'binary_sensor.{suggested}_android_auto'
+        self.activity_sensor = options.get('activiteit_sensor') or f'sensor.{suggested}_detected_activity'
+        self.reminder = None
         self.aa_online = False
         self.aa_known = set()
         self.depart_choice = None
@@ -62,6 +65,9 @@ class App:
         data = dict(tag=tag, priority='high', ttl=0)
         if actions:
             data['actions'] = actions
+            if tag == 'parkeerhulp-vraag' and not (self.db.get('pending') or {}).get('excluded'):
+                data.update(channel='alarm_stream', importance='high', vibrationPattern='100,400,150,400',
+                            visibility='private', timeout=600)
             if tag == 'parkeerhulp-vraag' and registration_pending(self.db['pending']) and self.ui_url:
                 data['clickAction'] = self.ui_url
                 message += ' Tik op deze melding om het kenteken in te vullen.'
@@ -92,7 +98,7 @@ class App:
         if first_connection:
             self.dynamic.previous = ride["first"]
             await self.dynamic.sync()
-        source = 'Android Auto' if key == AA else 'Bluetooth-apparaat'
+        source = {AA:'Android Auto', MOTION:'Bewegingssensor'}.get(key, 'Bluetooth-apparaat')
         await self.diagnose('verbinding', source + ' verbonden.')
         if first_connection:
             self.gps_warning = False
@@ -121,7 +127,23 @@ class App:
             if meaning in ('type', 'zone'):
                 item['behavior'] = 'textInput'
             actions.append(item)
+        p_id = p['id']
+        if self.reminder:
+            self.reminder.cancel()
+        if not p.get('excluded'):
+            self.reminder = asyncio.get_running_loop().call_later(
+                60, lambda: asyncio.create_task(self.remind(p, p_id, title, actions)))
         await self.notify(title, actions, 'parkeerhulp-vraag')
+
+    async def remind(self, p, ident, title, actions):
+        async with self.event_lock:
+            if (self.db['pending'] is not p or p['id'] != ident or self.db['active']
+                    or self.aa_online or time.time()-p['created'] > 600):
+                return
+            try:
+                await self.notify('Herinnering · ' + title, actions, 'parkeerhulp-vraag')
+            except Exception:
+                log.warning('Herinnering niet bezorgd.')
 
     async def vehicle(self, p):
         known = sorted({v for v in self.db['cars'].values() if v})
@@ -130,6 +152,14 @@ class App:
             labels.insert(0, ('Bestaand kenteken', 'choose'))
         if not self.ui_url and self.http:
             self.ui_url = await app_url(self)
+        if p.get('motion'):
+            labels = [('Ander kenteken', 'type'), ('Niet parkeren', 'ignore')]
+            if len(known) == 1:
+                labels.insert(0, (known[0], 'plate:' + known[0]))
+            elif known:
+                labels.insert(0, ('Kies auto', 'choose'))
+            await self.ask(p, f"Mogelijk geparkeerd in zone {p['code']}. Welke auto?", labels)
+            return
         await self.ask(p, f"Welk kenteken hoort bij {p['name']}?", labels)
 
     async def choose(self, p, index=0):
@@ -140,7 +170,7 @@ class App:
         await self.ask(p, 'Kies het kenteken', options)
 
     async def eligible(self, p):
-        if time.time()-p['created'] > 600:
+        if MOTION in self.rides or time.time()-p['created'] > 600:
             return False
         if self.aa_online:
             return False
@@ -195,7 +225,20 @@ class App:
             return
         await self.start(p, code)
 
-    async def start(self, p, code):
+    async def start(self, p, code, confirmed=False):
+        if not confirmed and self.cfg['live'] and (
+                not self.cfg.get('automatisch_starten', False) or p['mac'] == AA or p.get('manual_zone') or p.get('new_car')):
+            number = p.get('plate') or self.db['cars'].get(p['mac'])
+            if not number or self.db['active'] or not await self.eligible(p):
+                self.db['pending'] = None
+                self.save()
+                await self.notify('Geen nieuwe sessie gestart. Controleer je parkeerstatus.')
+                return
+            p['code'] = str(code)
+            self.diag.add('startvraag')
+            await self.ask(p, f'Betaald parkeren starten voor {number} in zone {code}?',
+                           [('Start parkeren', 'confirm'), ('Niet parkeren', 'skip')])
+            return
         if self.db['active'] or not await self.eligible(p):
             self.db['pending'] = None
             self.save()
@@ -236,6 +279,12 @@ class App:
         status = 'Parkeren gestart' if live else 'Proefstart'
         if session.get('guest_preview'):
             status += ' als gast'
+        if live and p.get('motion'):
+            session['stop_action'] = 'PK_stop_' + secrets.token_hex(12)
+            self.save()
+            await self.notify(f"{status} · {session['plate']} · zone {code}. Stop zelf bij vertrek.",
+                              [dict(title='Stop parkeren', action=session['stop_action'])], 'parkeerhulp-sessie')
+            return
         await self.notify(status + f" · {session['plate']} · zone {code}")
 
     async def stop(self, s):
@@ -256,6 +305,11 @@ class App:
         await self.notify('Parkeren gestopt.' if s['live'] else 'Proefstop. De gesimuleerde sessie is afgerond.')
 
     async def reply(self, event):
+        active = self.db['active']
+        if (active and active.get('status') == 'actief' and active.get('stop_action')
+                and event.get('action') == active['stop_action']):
+            await self.stop(active)
+            return
         choice = self.depart_choice
         if choice and event.get('action') in (choice, choice + '_no'):
             self.depart_choice = None
@@ -275,12 +329,19 @@ class App:
         # Elke vraag heeft een eigen eenmalig antwoord, ook de vervolgkeuze.
         p['id'] = secrets.token_hex(8)
         text = str(event.get('reply_text','')).strip()
+        if answer == 'confirm':
+            self.diag.add('start_bevestigd')
+            await self.start(p, p['code'], confirmed=True)
+            return
         if answer == 'choose' or answer.startswith('next:'):
             await self.choose(p, int(answer.split(':')[1]) if ':' in answer else 0)
             return
         if answer == 'street':
             if await self.eligible(p):
-                await self.zone(p)
+                if p.get('motion'):
+                    await self.vehicle(p)
+                else:
+                    await self.zone(p)
             else:
                 self.db['pending'] = None
                 self.save()
@@ -296,6 +357,7 @@ class App:
             if not re.fullmatch(r'\d{1,10}', text):
                 await self.ask(p, 'Voer de numerieke zonecode in.', [('Zone invoeren', 'zone'), ('Overslaan','skip')])
             else:
+                p['manual_zone'] = True
                 await self.start(p, text)
             return
         value = plate(answer[6:] if answer.startswith('plate:') else text)
@@ -305,6 +367,7 @@ class App:
         if p['mac'] == AA:
             p['plate'] = value
         else:
+            p['new_car'] = True
             self.db['cars'][p['mac']] = value
         self.save()
         confirmation = 'Kenteken ontvangen voor deze rit.' if p['mac'] == AA else 'Kenteken opgeslagen voor dit apparaat.'
@@ -318,7 +381,75 @@ class App:
             self.save()
             await self.notify('Geen parkeeractie op deze plek of dit tijdstip.')
             return
+        if p.get('motion'):
+            await self.start(p, p['code'])
+            return
         await self.garage_check(p)
+
+    async def expire_motion(self, ride):
+        async with self.event_lock:
+            if self.rides.get(MOTION) is ride:
+                self.rides.pop(MOTION)
+                await self.dynamic.sync()
+
+    async def activity(self, state):
+        value = (state or {}).get('state')
+        if value == 'in_vehicle':
+            if MOTION in self.rides:
+                self.rides[MOTION].pop('still', None)
+            if self.db['pending'] and self.db['pending'].get('motion'):
+                self.db['pending'] = None
+                self.save()
+            if (not self.aa_online and not self.rides and not self.db['active']
+                    and not any(self.db['cars'].get(m) for m in self.bt or {})):
+                self.diag.add('voertuig')
+                await self.begin_ride(MOTION)
+                ride = self.rides[MOTION]
+                asyncio.get_running_loop().call_later(
+                    4*3600, lambda: asyncio.create_task(self.expire_motion(ride)))
+            return
+        if MOTION in self.rides and value == 'still':
+            ride = self.rides[MOTION]
+            token = ride['still'] = secrets.token_hex(4)
+            asyncio.get_running_loop().call_later(180, lambda: asyncio.create_task(
+                self.expire_motion(ride)) if ride.get('still') == token else None)
+        if MOTION not in self.rides or value == 'still':
+            return
+        ride = self.rides.pop(MOTION)
+        try:
+            if value not in ('walking', 'on_foot') or not ride['driven'] or self.db['active'] or self.aa_online:
+                return
+            if self.db['pending'] and time.time()-self.db['pending']['created'] <= 600:
+                return
+            fix = await self.dynamic.arrival(ride['last'])
+            if not fix or abs(time.time()-fix['ts']) > 90:
+                self.diag.add('gps_ontbreekt')
+                return
+            if fix['place'].lower() in [z.lower() for z in self.cfg['uitzonderingen']]:
+                self.diag.add('uitzondering')
+                return
+            try:
+                code = await resolve(self.http, fix)
+            except Exception:
+                self.diag.add('zone_onzeker')
+                return
+            try:
+                verdict = await self.garages.lookup(self.http, (ride['trace'] + [fix])[-60:])
+            except Exception:
+                verdict = 'vraag'
+            if verdict == 'garage':
+                self.diag.add('garage')
+                return
+            p = dict(id=secrets.token_hex(8), created=time.time(), mac=AA, motion=True, name='deze rit',
+                     code=str(code), fix=fix, choices=[], excluded=False)
+            self.db['pending'] = p
+            self.diag.add('bewegingsvraag')
+            if verdict != 'straat':
+                await self.ask(p, 'Mogelijk geparkeerd. Sta je op straat?', [('Op straat','street'),('Nee','skip')])
+            else:
+                await self.vehicle(p)
+        finally:
+            await self.dynamic.sync()
 
     async def gps(self, state):
         fix = location(state)
@@ -363,6 +494,7 @@ class App:
         value = (state or {}).get('state')
         if value == 'on' and not self.aa_online:
             self.aa_online = True
+            self.rides.pop(MOTION, None)
             await self.begin_ride(AA)
             self.aa_known = {m for m in self.bt or {} if self.db['cars'].get(m)}
             if self.db['pending']:
@@ -407,7 +539,7 @@ class App:
             if self.bt_available:
                 await self.diagnose('sensor', 'Bluetooth-sensor of apparatenlijst ontbreekt. Bluetooth-ritdetectie onderbroken.')
             self.bt_available = False
-            self.rides = {k:v for k,v in self.rides.items() if k == AA}
+            self.rides = {k:v for k,v in self.rides.items() if k in (AA, MOTION)}
             return
         self.bt_available = True
         if self.aa_online:
@@ -415,6 +547,10 @@ class App:
         for mac in current.keys()-before.keys():
             if mac in self.db['cars'] and self.db['cars'][mac] is None:
                 continue
+            self.rides.pop(MOTION, None)
+            if self.db['pending'] and self.db['pending'].get('motion'):
+                self.db['pending'] = None
+                self.save()
             await self.begin_ride(mac)
             if self.db['pending'] and self.db['pending']['mac'] == mac:
                 self.db['pending'] = None
@@ -496,6 +632,12 @@ class App:
                     raise
                 log.info('Android Auto-sensor ontbreekt: %s. Bluetooth blijft actief.', self.aa_sensor)
             await self.dynamic.sync()
+            try:
+                status = await asyncio.wait_for(self.api('/states/' + self.activity_sensor), 4)
+                self.diag.add('activiteit_aanwezig' if status.get('state') != 'unavailable' else 'activiteit_onbeschikbaar')
+            except Exception:
+                self.diag.add('activiteit_onbeschikbaar')
+                log.info('Controleer de activiteitssensor %s. Bluetooth blijft actief.', self.activity_sensor)
             async for msg in ws:
                 if msg.type != aiohttp.WSMsgType.TEXT:
                     break
@@ -508,6 +650,8 @@ class App:
                 async with self.event_lock:
                     if kind == 'state_changed':
                         state = data.get('new_state')
+                        if data['entity_id'] == self.activity_sensor:
+                            await self.activity(state)
                         if data['entity_id'] == self.aa_sensor:
                             await self.android_auto(state)
                         if data['entity_id'] == self.cfg['tracker']:

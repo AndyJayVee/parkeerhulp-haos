@@ -1,3 +1,8 @@
+## 0.8.0
+
+- Bij live gebruik is bevestigen nu standaard. Schakel automatisch_starten in voor bekende auto’s na een geslaagde proef.
+- Bewegingsherkenning als vangnet, alarmmelding met één herinnering en een stopknop voor sessies via dit vangnet.
+
 ## 0.7.0
 
 - Optioneel privélog op GitHub met vaste gebeurteniscodes. Lokale ritdiagnose ook in live modus zonder extra proefmeldingen.

@@ -7,7 +7,7 @@ from collections import deque
 from datetime import datetime, timezone
 import aiohttp
 
-EVENTS = set("""live proef verbonden verbinding_onderbroken handshake_mislukt
+EVENTS = set("""activiteit_aanwezig activiteit_onbeschikbaar voertuig bewegingsvraag startvraag start_bevestigd live proef verbonden verbinding_onderbroken handshake_mislukt
 verbinding gps gpsplek gpsmodus los reden gpsfout rit wacht sensor locatie gps_onvoldoende
 afstand_onvoldoende uitzondering aankomst gps_ontbreekt garage straat vraag
 garagekaart_onbereikbaar zone_onzeker startpoging start_ok start_onzeker

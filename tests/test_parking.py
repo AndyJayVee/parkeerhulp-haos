@@ -101,6 +101,7 @@ class Flow(unittest.IsolatedAsyncioTestCase):
     async def test_uncertain_transaction_no_retry(self):
         self.a.db['cars'][self.mac]='12AB34'
         self.a.cfg['live']=True
+        self.a.cfg['automatisch_starten'] = True
         with patch('main.parking',AsyncMock(side_effect=TimeoutError)) as submit:
             await self.arrive()
             await self.a.bluetooth(bt())
@@ -119,6 +120,7 @@ class Flow(unittest.IsolatedAsyncioTestCase):
 
     async def test_ambiguous_live_only_starts_after_street_answer(self):
         self.a.cfg['live'] = True
+        self.a.cfg['automatisch_starten'] = True
         self.a.db['cars'][self.mac] = '12AB34'
         self.a.garages.lookup.return_value = 'vraag'
         with patch('main.parking',AsyncMock(return_value='10:23')) as portal:
