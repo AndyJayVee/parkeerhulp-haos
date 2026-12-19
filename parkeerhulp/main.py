@@ -10,6 +10,7 @@ from pathlib import Path
 import aiohttp
 
 from diagnostics import Diagnostics
+from dashboard import phase
 from transit import Transit, prediction
 from garage import GarageMap, classify, garage_examples
 from dynamic_gps import DynamicGPS
@@ -37,6 +38,9 @@ class App:
         self.activity_sensor = options.get('activiteit_sensor') or f'sensor.{suggested}_detected_activity'
         self.reminder = None
         self.transit = Transit()
+        self.connected = False
+        self.phase = self.last_result = None
+        self.activity_status = 'Onbekend'
         self.aa_online = False
         self.aa_known = set()
         self.depart_choice = None
@@ -123,6 +127,7 @@ class App:
         await self.diagnose('reden', source + ' · Rit overgeslagen wegens ' + reason + '.')
 
     async def ask(self, p, title, labels):
+        self.phase = None
         p['choices'] = labels
         self.save()
         actions = []
@@ -242,6 +247,7 @@ class App:
         # Een teruggekomen bestuurder kan zich alweer in een ander voertuig bevinden.
         return not any(self.db['cars'].get(m) for m in current)
 
+    @phase('Garage controleren')
     async def garage_check(self, p):
         trace = p.pop('trace', None) or [p['fix']]
         try:
@@ -258,6 +264,7 @@ class App:
         elif verdict == 'garage':
             self.db['pending'] = None
             self.save()
+            self.last_result = 'Garage herkend · overgeslagen'
             await self.notify('Garage-inrit herkend. Straatparkeren overgeslagen.')
         else:
             await self.ask(p, question, [('Garage', 'garage'), ('Op straat', 'street')])
@@ -269,6 +276,7 @@ class App:
         lines = [f'{name}: {names[classify(trace, data)]}' for name,trace,data in garage_examples()]
         await self.notify('Garageproef (gesimuleerd)\n' + '\n'.join(lines), tag='garageproef')
 
+    @phase('Parkeerzone zoeken')
     async def zone(self, p):
         try:
             code = await resolve(self.http, p['fix'])
@@ -280,6 +288,7 @@ class App:
             return
         await self.start(p, code)
 
+    @phase('Parkeeractie starten')
     async def start(self, p, code, confirmed=False):
         if not confirmed and self.cfg['live'] and (
                 not self.cfg.get('automatisch_starten', False) or p['mac'] == AA or p.get('manual_zone') or p.get('new_car')):
@@ -322,6 +331,7 @@ class App:
                     session['marker'] = result
                 elif result == 'gast':
                     session['guest_preview'] = True
+            self.last_result = 'Parkeren gestart' if live else 'Proefstart'
             self.diag.add('start_ok')
             session['status'] = 'actief'
             self.save()
@@ -344,6 +354,7 @@ class App:
             return
         await self.notify(status + f" · {session['plate']} · zone {code}")
 
+    @phase('Parkeeractie stoppen')
     async def stop(self, s):
         self.diag.add('stoppoging')
         s['status'] = 'stop_onzeker'
@@ -358,6 +369,7 @@ class App:
             return
         self.db['active'] = None
         self.save()
+        self.last_result = 'Parkeren gestopt' if s['live'] else 'Proefstop'
         self.diag.add('stop_ok')
         await self.notify('Parkeren gestopt.' if s['live'] else 'Proefstop. De gesimuleerde sessie is afgerond.')
 
@@ -467,6 +479,7 @@ class App:
 
     async def activity(self, state):
         value = (state or {}).get('state')
+        self.activity_status = 'Beschikbaar' if value and value != 'unavailable' else 'Onbeschikbaar'
         if value == 'in_vehicle':
             if MOTION in self.rides:
                 self.rides[MOTION].pop('still', None)
@@ -663,6 +676,7 @@ class App:
         mac, fix, trace = arrivals[0]
         await self.arrived(mac, before[mac], fix, trace)
 
+    @phase('Parkeerplek controleren')
     async def arrived(self, mac, name, fix, trace, via_aa=False):
         updated = await self.dynamic.arrival(fix)
         if updated is not fix:
@@ -676,6 +690,7 @@ class App:
             return
         excluded = fix['place'].lower() in [z.lower() for z in self.cfg['uitzonderingen']]
         if excluded:
+            self.last_result = 'Uitzondering · overgeslagen'
             await self.diagnose('locatie', 'Locatie is een uitzondering. Parkeren overgeslagen.')
         if excluded and (mac == AA or mac in self.db['cars']):
             return
@@ -702,6 +717,7 @@ class App:
                 raise RuntimeError('Geen HA-toegang')
             for i, name in enumerate(('state_changed','mobile_app_notification_action','parkeerhulp_hersteld','parkeerhulp_portaalproef','parkeerhulp_auto_wijzigen','parkeerhulp_garageproef','parkeerhulp_ov_status','parkeerhulp_ov_reset'),1):
                 await ws.send_json(dict(id=i,type='subscribe_events',event_type=name))
+            self.connected = True
             self.diag.add('verbonden')
             log.info('Home Assistant verbonden. Proefmeldingen %s.', 'uit' if self.cfg['live'] else 'aan')
             # Oude ritten worden niet achteraf als nieuwe parkeeracties geboekt.
@@ -716,8 +732,10 @@ class App:
             await self.dynamic.sync()
             try:
                 status = await asyncio.wait_for(self.api('/states/' + self.activity_sensor), 4)
+                self.activity_status = 'Beschikbaar' if status.get('state') != 'unavailable' else 'Onbeschikbaar'
                 self.diag.add('activiteit_aanwezig' if status.get('state') != 'unavailable' else 'activiteit_onbeschikbaar')
             except Exception:
+                self.activity_status = 'Onbeschikbaar'
                 self.diag.add('activiteit_onbeschikbaar')
                 log.info('Controleer de activiteitssensor %s. Bluetooth blijft actief.', self.activity_sensor)
             async for msg in ws:
@@ -824,6 +842,8 @@ async def run(app):
         except Exception as e:
             app.diag.add('handshake_mislukt' if isinstance(e, aiohttp.WSServerHandshakeError) else 'verbinding_onderbroken')
             log.error('HA-verbinding of verwerking onderbroken: %s', type(e).__name__)
+        finally:
+            app.connected = False
         await asyncio.sleep(10)
 
 

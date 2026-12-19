@@ -6,6 +6,7 @@ from pathlib import Path
 
 from aiohttp import web
 from engine import plate
+from dashboard import dashboard
 
 log = logging.getLogger('parkeren')
 template = Path(__file__).with_name('registration.html').read_text()
@@ -25,7 +26,7 @@ def form(pending, error=''):
     hint = ('Dit kenteken geldt alleen voor deze rit.' if temporary else
             'Parkeerhulp onthoudt het kenteken voor dit Bluetooth-apparaat.')
     ignore = 'Deze rit overslaan' if temporary else 'Dit apparaat negeren'
-    return page(f"""
+    return f"""
     <h1>Welk kenteken hoort hierbij?</h1>
     <p class="device">{escape(pending['name'])}</p>
     <form method="post">
@@ -37,7 +38,16 @@ def form(pending, error=''):
       <p>{hint}</p>
       <button name="choice" value="type">Opslaan</button>
       <button class="secondary" name="choice" value="ignore" formnovalidate>{ignore}</button>
-    </form>""")
+    </form>"""
+
+
+def screen(app, error='', message=''):
+    hero, fields = dashboard(app)
+    pending = app.db['pending']
+    entry = form(pending, error) if registration_pending(pending) else ''
+    return page(f'<div id="hero" aria-live="polite">{hero}</div><div id="result">{escape(message)}</div>'
+                f'<div id="entry">{entry}</div><div id="fields">{fields}</div>'
+                '<footer id="updated">Status geladen</footer>')
 
 
 def make_webapp(app):
@@ -45,10 +55,7 @@ def make_webapp(app):
         if request.remote != '172.30.32.2':
             raise web.HTTPForbidden()
         if request.method == 'GET':
-            pending = app.db['pending']
-            if registration_pending(pending):
-                return form(pending)
-            return page('<h1>Geen open kentekenvraag</h1><p>Open de melding na een rit met een onbekende auto.</p>')
+            return screen(app)
         data = await request.post()
         async with app.event_lock:
             pending = app.db['pending']
@@ -59,7 +66,7 @@ def make_webapp(app):
                 raise web.HTTPBadRequest()
             value = plate(data.get('plate', ''))
             if choice == 'type' and not value:
-                return form(pending, 'Gebruik zes letters en cijfers samen, bijvoorbeeld 12-AB-34.')
+                return screen(app, 'Gebruik zes letters en cijfers samen, bijvoorbeeld 12-AB-34.')
             index = next(i for i, (_, kind) in enumerate(pending['choices']) if kind == choice)
             temporary = pending['mac'] == 'android_auto'
             await app.reply(dict(action=f"PK_{pending['id']}_{index}", reply_text=value or ''))
@@ -67,7 +74,7 @@ def make_webapp(app):
                 result = 'Rit overgeslagen' if temporary else 'Apparaat genegeerd'
             else:
                 result = 'Kenteken voor deze rit ontvangen' if temporary else 'Kenteken opgeslagen'
-            return page(f'<h1>{result}</h1><p>Je kunt dit scherm sluiten.</p>')
+            return screen(app, message=result)
 
     site = web.Application(client_max_size=4096)
     site.router.add_get('/', handle, allow_head=False)

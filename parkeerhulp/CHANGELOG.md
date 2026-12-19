@@ -1,3 +1,7 @@
+## 0.10.0
+
+- Actuele rit, parkeersessie, wachttijd en vragen in de webinterface, inclusief gps, verbindingsstatus en ov-telling. Het kentekenformulier blijft beschikbaar tijdens het verversen.
+
 ## 0.9.0
 
 - Ov-herkenning in schaduwmodus met lokale vergelijking van OVapi-voertuigposities.

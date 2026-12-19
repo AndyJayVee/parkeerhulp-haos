@@ -4,6 +4,18 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Parkeerhulp</title>
 <style>
+section{margin:24px 0 16px;padding:22px;border-radius:20px;color:white;background:linear-gradient(125deg,#0046b4,#0065db)}
+section.green{background:#00614a}section.red{background:#962936}section.amber{background:#894300}
+section small{text-transform:uppercase;letter-spacing:1.6px;font-size:12px;font-weight:700}
+section h1{margin:14px 0 10px;font-size:clamp(22px,6.6vw,27px);overflow-wrap:anywhere}section p{margin:0;font-size:16px;overflow-wrap:anywhere}
+dl,#entry:not(:empty){border-radius:18px;background:white;padding:5px 16px;box-shadow:0 3px 14px #0724510a}
+dl div{display:flex;justify-content:space-between;gap:12px;align-items:baseline;padding:13px 0;font-size:15px}
+dl div+div{border-top:1px solid #899eb636}
+dt{opacity:.78}dd{font-weight:650;margin:0;text-align:right;max-width:62%;overflow-wrap:anywhere}
+#entry:not(:empty){padding:16px}#entry h1{font-size:21px;margin:0 0 5px}
+#result:not(:empty){padding:10px 0;font-weight:650}
+footer{opacity:.75;font-size:13px;text-align:center}#offline{background:#942935;color:white;padding:12px;border-radius:12px;margin-top:12px}
+@media(prefers-color-scheme:dark){dl,#entry:not(:empty){background:#1b2c43}}
 *{box-sizing:border-box}
 body{margin:0;background:#f2f6fc;color:#122844;font:17px/1.45 system-ui,sans-serif}
 main{width:min(100%,460px);margin:0 auto;padding:clamp(20px,6vw,36px)}
@@ -23,5 +35,30 @@ button{padding:15px 6px;background:#0054b8;color:white;font-weight:650;border:0;
 @media(prefers-color-scheme:dark){body{background:#101b2c;color:#f1f5ff}.device,.secondary{color:#9bcaff}[role=alert]{color:#ffafaa}}
 </style>
 <main><header><b aria-hidden="true">P<span>✓</span></b>Parkeerhulp</header>
+<div id="offline" role="alert" hidden>Verversen mislukt. De status hieronder kan verouderd zijn.</div>
 <!--content-->
+<script>
+const byId=id=>document.getElementById(id)
+if(byId('hero')){
+  const time=()=>byId('updated').textContent='Bijgewerkt om '+new Date().toLocaleTimeString('nl-NL')
+  time()
+  async function update(){
+    try{
+      if(document.hidden)return
+      const response=await fetch(location.href,{cache:'no-store',signal:AbortSignal.timeout(8000)})
+      const doc=new DOMParser().parseFromString(await response.text(),'text/html')
+      if(!response.ok||!doc.getElementById('hero'))throw Error()
+      for(const id of ['hero','entry','fields']){
+        const current=byId(id),next=doc.getElementById(id)
+        if(id==='entry' && current.querySelector('[name=question]')?.value===next.querySelector('[name=question]')?.value)continue
+        if(current.innerHTML!==next.innerHTML)current.replaceChildren(...next.childNodes)
+      }
+      byId('offline').hidden=true
+      time()
+    }catch{byId('offline').hidden=false}
+    finally{setTimeout(update,3000)}
+  }
+  setTimeout(update,3000)
+}
+</script>
 </main></html>

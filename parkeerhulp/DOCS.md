@@ -2,6 +2,12 @@
 
 Deze lokale app voor een amd64-mini-pc luistert naar de Home Assistant Companion App op één Android-telefoon. De browser draait in de lokale app. Begin in proefmodus. Het portaalgedeelte is getest met een nagebouwde browserpagina. De echte schermen achter de login en de werking op jouw telefoon vereisen een praktijktest.
 
+## Actuele status
+
+Kies Webinterface openen bij Parkeerhulp. Het scherm ververst elke drie seconden zolang het zichtbaar is. De bovenste kaart toont de parkeersessie, open vraag of rit. De ritbron, gps, sensoren en ov-controle staan eronder. Een kenteken kun je direct invullen, andere vragen beantwoord je via de telefoonmelding.
+
+Geparkeerd betekent dat Parkeerhulp een bevestigde start heeft opgeslagen. De app controleert het portaal niet doorlopend. Controleer bij een storing, handmatige wijziging of onbevestigde actie zelf Mijn Stadsparkeren. Een ov-rit blijft een inschatting.
+
 ## Ov-ritten controleren (0.9.0)
 
 **ov_herkenning** staat standaard aan. Controleer of Detected activity en dynamische gps aanstaan. Tijdens een herkende bewegingsrit zonder Bluetooth-rit of Android Auto haalt de app bij gps-updates maximaal eenmaal per 55 seconden de landelijke voertuigposities op via https://gtfs.ovapi.nl/nl/vehiclePositions.pb. De vergelijking gebeurt lokaal. De telefoonlocatie wordt niet naar OVapi gestuurd. Dit kost netwerkverkeer op de HA-machine. De dekking verschilt per vervoerder.

@@ -64,6 +64,9 @@ class Registration(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('Tesla', await page.inner_text('body'))
                     self.assertTrue(await page.evaluate('document.body.scrollWidth <= innerWidth'))
                     await page.fill('#plate','123')
+                    self.a.connected=True
+                    await page.wait_for_selector('text=Kentekenvraag actief',timeout=8000)
+                    self.assertEqual(await page.input_value('#plate'),'123')
                     await page.click('text=Opslaan')
                     await page.wait_for_selector('text=Gebruik zes')
                     await page.fill('#plate','12-ab-34')
